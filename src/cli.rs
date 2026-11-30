@@ -571,11 +571,6 @@ pub enum PagesAction {
         #[arg(long, value_hint = clap::ValueHint::Url)]
         url: Option<String>,
 
-        /// With --url: publish an upload held for possible credentials, only after the user agreed:
-        /// the upload_id given in the answer that asked
-        #[arg(long, value_name = "UPLOAD_ID")]
-        confirm_sensitive: Option<String>,
-
         #[command(flatten)]
         conn: ConnectionArgs,
     },
