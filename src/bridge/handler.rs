@@ -736,15 +736,6 @@ pub struct PagesInput {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "\
-        save with url: only after the user explicitly agreed to publish a \
-        held upload (one that seems to contain credentials or personal data): \
-        the upload_id given in the answer that asked. Publishes exactly that \
-        upload. null = omitted.\
-    ")]
-    pub confirm_sensitive: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "\
         setup: the account username the user agreed to set up, as setup \
         showed it. null = omitted: setup only shows the details.\
     ")]
@@ -1136,8 +1127,8 @@ impl StdioBridgeHandler {
             password; update returns it.\
             \n- update: change title, description, access or password of the Page at url, without \
             uploading again.\
-            \n- list: your Pages with their status (pending: waiting for an upload, a confirmation \
-            or publishing at linkly.ai; published; taken_down): pending ones first, then the most \
+            \n- list: your Pages with their status (pending: waiting for an upload or for \
+            publishing at linkly.ai; published; taken_down): pending ones first, then the most \
             recently published; paginate with limit and offset.\
             \n- delete: delete the Page at url. The link stops working within about a minute.\
             \n- setup: Show the account's publishing details. Ask the user to review them. Only \
@@ -1160,7 +1151,7 @@ impl StdioBridgeHandler {
             \nPublic Pages can be opened by anyone and may appear in search engines; once your \
             Linkly AI Pages homepage launches, they are listed there and in RSS. Email allow-lists \
             are not available yet.\
-            \nLimits: Free 10 MB per file and 50 Pages; Pro 100 MB and 1000 Pages.\
+            \nLimits: Free 8 MB per file and 50 Pages; Pro 100 MB and 1000 Pages.\
             \n\
             \nExamples:\
             \n{\"action\":\"save\",\"file_path\":\"/Users/me/reports/q3-growth.html\",\"description\":\"Q3 \
@@ -1872,7 +1863,6 @@ mod tests {
             vec![
                 "access",
                 "action",
-                "confirm_sensitive",
                 "confirm_setup",
                 "content",
                 "content_type",
@@ -1912,33 +1902,6 @@ mod tests {
             serde_json::to_value(explicit_null).unwrap(),
             serde_json::json!({"action": "list"})
         );
-    }
-
-    /// A confirmation names the held upload's upload_id and goes on as it
-    /// came; null is left out like every optional field; a bare true is
-    /// refused here, as the gateway refuses it.
-    #[test]
-    fn pages_input_confirms_by_upload_id_not_true() {
-        let upload: PagesInput = serde_json::from_str(
-            r#"{"action":"save","url":"https://alicia.linklyai.page/q3","confirm_sensitive":"0d4e3a9c-1111-4000-8000-000000000003"}"#,
-        )
-        .expect("an upload_id parses");
-        assert_eq!(
-            serde_json::to_value(upload).unwrap()["confirm_sensitive"],
-            serde_json::json!("0d4e3a9c-1111-4000-8000-000000000003")
-        );
-        let null: PagesInput = serde_json::from_str(
-            r#"{"action":"save","url":"https://alicia.linklyai.page/q3","confirm_sensitive":null}"#,
-        )
-        .expect("null parses");
-        assert_eq!(
-            serde_json::to_value(null).unwrap(),
-            serde_json::json!({"action": "save", "url": "https://alicia.linklyai.page/q3"})
-        );
-        assert!(serde_json::from_str::<PagesInput>(
-            r#"{"action":"save","url":"https://alicia.linklyai.page/q3","confirm_sensitive":true}"#
-        )
-        .is_err());
     }
 
     #[test]

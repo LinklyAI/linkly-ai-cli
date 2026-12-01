@@ -38,7 +38,6 @@ pub struct PagesParams {
     pub access: Option<String>,
     pub reset_password: bool,
     pub url: Option<String>,
-    pub confirm_sensitive: Option<String>,
     pub confirm_setup: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
@@ -61,7 +60,6 @@ impl PagesParams {
                 description,
                 access,
                 url,
-                confirm_sensitive,
                 conn,
             } => (
                 PagesParams {
@@ -72,7 +70,6 @@ impl PagesParams {
                     description,
                     access,
                     url,
-                    confirm_sensitive,
                     ..call("save")
                 },
                 conn,
@@ -142,7 +139,11 @@ fn read_content(content: &str) -> Result<String> {
         .take(MAX_CONTENT_BYTES as u64 + 1)
         .read_to_string(&mut body)?;
     if body.len() > MAX_CONTENT_BYTES {
-        anyhow::bail!("The text on stdin is over 16 MiB, the largest a Page takes.");
+        anyhow::bail!(
+            "file_too_large: The text on stdin is over 16 MiB (16,777,216 bytes), the most --content takes on any plan. \
+             Nothing was sent. Shorten it, or save it to a file and publish that with --file-path: \
+             an HTML file can be larger, up to 100 MB on Pro."
+        );
     }
     Ok(body)
 }
@@ -165,10 +166,6 @@ fn arguments(params: &PagesParams, content: Option<String>, json: bool) -> serde
     set("access", params.access.clone().map(Into::into));
     set("reset_password", params.reset_password.then(|| true.into()));
     set("url", params.url.clone().map(Into::into));
-    set(
-        "confirm_sensitive",
-        params.confirm_sensitive.clone().map(Into::into),
-    );
     set(
         "confirm_setup",
         params.confirm_setup.clone().map(Into::into),
@@ -216,22 +213,6 @@ fn save_combination_error(params: &PagesParams) -> Option<String> {
             "--access is for a new Page, and --url names one that exists: saving never changes \
              who can open it. To change that, run `linkly pages update --url {url} --access {access}`."
         ));
-    }
-    if params.confirm_sensitive.is_some() {
-        if params.url.is_none() {
-            return Some(
-                "--confirm-sensitive needs --url: the Page whose held upload to publish."
-                    .to_string(),
-            );
-        }
-        if has_file || has_text {
-            return Some(
-                "--confirm-sensitive publishes the upload held on the Page at --url; leave out \
-                 --file-path and --content."
-                    .to_string(),
-            );
-        }
-        return None;
     }
     if !has_file && !has_text {
         return Some(if params.url.is_none() {
@@ -481,6 +462,99 @@ pub fn prepare(
     Ok(PagesCall { params, file, args })
 }
 
+/// Where the account's plans and their limits are.
+const PRICING_URL: &str = "https://linkly.ai/pricing";
+
+/// The limits a save's answer gives with its upload steps, as the gateway
+/// writes them: `Upload within 30 minutes, up to 8 MB (Pro: up to 100 MB):`.
+/// This upload's limit, and Pro's when it is more.
+fn upload_limits(answer: &str) -> Option<(u64, Option<u64>)> {
+    let line = answer
+        .lines()
+        .find(|line| line.starts_with(UPLOAD_STEPS_LINE))?;
+    let limits = line.split_once(", up to ")?.1.strip_suffix(':')?;
+    match limits.split_once(" (Pro: up to ") {
+        Some((own, pro)) => Some((
+            limit_bytes(own)?,
+            Some(limit_bytes(pro.strip_suffix(')')?)?),
+        )),
+        None => Some((limit_bytes(limits)?, None)),
+    }
+}
+
+/// `8 MB` or `16 MiB`, as the gateway writes a limit.
+fn limit_bytes(text: &str) -> Option<u64> {
+    let (number, unit) = text.split_once(' ')?;
+    let number: u64 = number.parse().ok()?;
+    match unit {
+        "MB" => number.checked_mul(1_000_000),
+        "MiB" => number.checked_mul(1024 * 1024),
+        _ => None,
+    }
+}
+
+/// `12,373,070`.
+fn with_commas(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A limit as the gateway writes it: `8 MB`, `16 MiB`.
+fn megabytes(bytes: u64) -> String {
+    if bytes.is_multiple_of(1_000_000) {
+        format!("{} MB", bytes / 1_000_000)
+    } else {
+        format!("{:.0} MiB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// Why a file is too large for its upload and what helps, worded as the
+/// gateway's own refusal (a 413 to the PUT) so that an agent reads the same
+/// either way; `None` when it fits, or when the answer gives no limit.
+fn too_large(answer: &str, file: &Path, size: u64) -> Option<String> {
+    let (limit, pro) = upload_limits(answer)?;
+    if size <= limit {
+        return None;
+    }
+    let ext = file
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    let over = |limit: u64| {
+        format!(
+            "The file is {:.1} MB ({} bytes), over the {} ({} bytes) limit for .{ext} files",
+            size as f64 / 1_000_000.0,
+            with_commas(size),
+            megabytes(limit),
+            with_commas(limit),
+        )
+    };
+    // Upgrading is offered only when Pro takes the file; otherwise no plan
+    // does, and the largest limit is the one to give.
+    let help = match pro {
+        Some(pro) if pro > limit && size <= pro => format!(
+            "{} on the Free plan. Pro takes .{ext} files up to {}: upgrade at {PRICING_URL}, or make the file smaller.",
+            over(limit),
+            megabytes(pro)
+        ),
+        _ => format!(
+            "{}, the largest any plan takes. Make the file smaller, or split it into several Pages.",
+            over(pro.map_or(limit, |pro| pro.max(limit)))
+        ),
+    };
+    Some(format!(
+        "file_too_large: {help} Nothing was uploaded; sending the same file again fails the same way."
+    ))
+}
+
 pub async fn run(gateway: &PagesGateway, call: PagesCall, json_mode: bool) -> Result<()> {
     let PagesCall { params, file, args } = call;
     let text = match gateway.call(args, None).await {
@@ -493,14 +567,25 @@ pub async fn run(gateway: &PagesGateway, call: PagesCall, json_mode: bool) -> Re
         return finish_setup(gateway, &text, ask, json_mode).await;
     }
     let Some(file) = &file else {
-        // Text saved, a confirmation, or another action: the answer as it came.
+        // Text saved, or another action: the answer as it came.
         // In JSON its `outcome` says what happened, and `status` is the CLI's
         // `success`, as for every command that calls a tool.
         output::print_result(&text, json_mode);
         return Ok(());
     };
     match file_save(&params, &text) {
-        FileSave::Upload(address) => upload_file(address, file, &params, &text, json_mode).await,
+        FileSave::Upload(address) => {
+            // A file over the limit is not sent: the service would refuse it
+            // after the whole upload, and a body past 100 MB is refused before
+            // it reaches the service, without a reason.
+            let size = std::fs::metadata(file).map(|meta| meta.len()).unwrap_or(0);
+            if let Some(refused) = too_large(&text, file, size) {
+                // Cancel the upload, so that it stops counting toward the uploads waiting for a file.
+                upload::cancel(address).await;
+                return output::print_error(&refused, json_mode);
+            }
+            upload_file(address, file, &params, &text, json_mode).await
+        }
         FileSave::AccessKept => {
             // Nothing will be sent to the upload this save registered: cancel it,
             // so that it stops counting toward the uploads waiting for a file.
@@ -651,7 +736,6 @@ mod tests {
             access: None,
             reset_password: false,
             url: None,
-            confirm_sensitive: None,
             confirm_setup: None,
             limit: None,
             offset: None,
@@ -666,13 +750,6 @@ mod tests {
         assert_eq!(
             arguments(&save, None, false),
             serde_json::json!({"action": "save", "file_path": "/Users/me/q3.html", "description": "Q3 review"})
-        );
-        let mut confirm = params("save");
-        confirm.url = Some("https://alicia.linklyai.page/q3-k2m4".into());
-        confirm.confirm_sensitive = Some("0d4e3a9c-1111-4000-8000-000000000003".into());
-        assert_eq!(
-            arguments(&confirm, None, false),
-            serde_json::json!({"action": "save", "url": "https://alicia.linklyai.page/q3-k2m4", "confirm_sensitive": "0d4e3a9c-1111-4000-8000-000000000003"})
         );
         let mut list = params("list");
         list.limit = Some(5);
@@ -774,22 +851,6 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmation_names_the_page_and_nothing_to_upload() {
-        let mut no_url = params("save");
-        no_url.confirm_sensitive = Some("0d4e3a9c-1111-4000-8000-000000000003".into());
-        assert_eq!(
-            combination_error(&no_url).as_deref(),
-            Some("--confirm-sensitive needs --url: the Page whose held upload to publish.")
-        );
-        let mut with_file = params("save");
-        with_file.confirm_sensitive = Some("0d4e3a9c-1111-4000-8000-000000000003".into());
-        with_file.url = Some("https://alicia.linklyai.page/q3-k2m4".into());
-        with_file.file_path = Some("/Users/me/q3.md".into());
-        assert!(combination_error(&with_file)
-            .is_some_and(|message| message.starts_with("--confirm-sensitive publishes")));
-    }
-
-    #[test]
     fn an_update_needs_something_to_change() {
         let mut nothing = params("update");
         nothing.url = Some("https://alicia.linklyai.page/q3-k2m4".into());
@@ -804,9 +865,6 @@ mod tests {
         let mut text = params("save");
         text.content = Some("# Q3".into());
         text.content_type = Some("markdown".into());
-        let mut confirm = params("save");
-        confirm.url = Some("https://alicia.linklyai.page/q3-k2m4".into());
-        confirm.confirm_sensitive = Some("0d4e3a9c-1111-4000-8000-000000000003".into());
         let mut update = params("update");
         update.url = Some("https://alicia.linklyai.page/q3-k2m4".into());
         update.access = Some("public".into());
@@ -816,7 +874,6 @@ mod tests {
         assert_eq!(combination_error(&file), None);
         assert_eq!(combination_error(&reset), None);
         assert_eq!(combination_error(&text), None);
-        assert_eq!(combination_error(&confirm), None);
         assert_eq!(combination_error(&update), None);
         assert_eq!(combination_error(&params("list")), None);
     }
@@ -862,11 +919,77 @@ mod tests {
     /// A save's answer as the gateway writes it, shortened.
     const SAVE_ANSWER: &str = "Upload needed. The Page is not live yet.
 Link to share (url), live once uploaded: https://alicia.linklyai.page/q3-growth
-Upload within 30 minutes, up to 10 MB:
+Upload within 30 minutes, up to 8 MB (Pro: up to 100 MB):
   PUT https://api.linkly.ai/v1/uploads/upl_q7Vn3kPx9-2bZ0aLmR4tY8wE1sD6fG5hJ3kL9pO0iU2
   Body: the raw bytes of /Users/me/q3-growth.html. Not multipart, not base64.
 If you cannot run commands or reach the network, give the user this link to upload the file
 in a browser: https://linkly.ai/upload/upl_q7Vn3kPx9-2bZ0aLmR4tY8wE1sD6fG5hJ3kL9pO0iU2";
+
+    #[test]
+    fn the_upload_steps_give_the_limit_and_the_one_pro_has() {
+        assert_eq!(
+            upload_limits(SAVE_ANSWER),
+            Some((8_000_000, Some(100_000_000)))
+        );
+        let pro = SAVE_ANSWER.replace("up to 8 MB (Pro: up to 100 MB):", "up to 100 MB:");
+        assert_eq!(upload_limits(&pro), Some((100_000_000, None)));
+        let text = SAVE_ANSWER.replace("up to 8 MB (Pro: up to 100 MB):", "up to 16 MiB:");
+        assert_eq!(upload_limits(&text), Some((16 * 1024 * 1024, None)));
+        assert_eq!(
+            upload_limits("Published: https://alicia.linklyai.page/q3-growth"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_free_limit_is_refused_with_what_pro_takes() {
+        assert_eq!(
+            too_large(SAVE_ANSWER, Path::new("/Users/me/report.PDF"), 12_373_070).as_deref(),
+            Some(
+                "file_too_large: The file is 12.4 MB (12,373,070 bytes), over the 8 MB (8,000,000 bytes) limit \
+                 for .pdf files on the Free plan. Pro takes .pdf files up to 100 MB: upgrade at \
+                 https://linkly.ai/pricing, or make the file smaller. Nothing was uploaded; sending the same file \
+                 again fails the same way."
+            )
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_pro_limit_is_refused_as_too_large_for_any_plan() {
+        let pro = SAVE_ANSWER.replace("up to 8 MB (Pro: up to 100 MB):", "up to 100 MB:");
+        assert_eq!(
+            too_large(&pro, Path::new("/Users/me/q3-growth.html"), 120_000_000).as_deref(),
+            Some(
+                "file_too_large: The file is 120.0 MB (120,000,000 bytes), over the 100 MB (100,000,000 bytes) \
+                 limit for .html files, the largest any plan takes. Make the file smaller, or split it into \
+                 several Pages. Nothing was uploaded; sending the same file again fails the same way."
+            )
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_pro_limit_on_free_is_not_told_to_upgrade() {
+        assert_eq!(
+            too_large(SAVE_ANSWER, Path::new("/Users/me/report.pdf"), 150_000_000).as_deref(),
+            Some(
+                "file_too_large: The file is 150.0 MB (150,000,000 bytes), over the 100 MB (100,000,000 bytes) \
+                 limit for .pdf files, the largest any plan takes. Make the file smaller, or split it into \
+                 several Pages. Nothing was uploaded; sending the same file again fails the same way."
+            )
+        );
+    }
+
+    #[test]
+    fn a_file_at_the_limit_is_sent() {
+        assert_eq!(
+            too_large(
+                SAVE_ANSWER,
+                Path::new("/Users/me/q3-growth.html"),
+                8_000_000
+            ),
+            None
+        );
+    }
 
     #[test]
     fn the_upload_address_is_the_put_line_of_the_answer() {
@@ -897,7 +1020,7 @@ in a browser: https://linkly.ai/upload/upl_q7Vn3kPx9-2bZ0aLmR4tY8wE1sD6fG5hJ3kL9
     /// The answer of a save into a Page that already exists, `--access` given.
     const UPDATE_ANSWER: &str = "This updates https://alicia.linklyai.page/q3-growth, first shared on 2026-11-10 from the same file. The current content stays live until the upload finishes.
 Access stays as it is (public). Saving content never changes access; use action=update for that. The access you passed was not applied.
-Upload within 30 minutes, up to 10 MB:
+Upload within 30 minutes, up to 8 MB (Pro: up to 100 MB):
   PUT https://api.linkly.ai/v1/uploads/upl_q7Vn3kPx9-2bZ0aLmR4tY8wE1sD6fG5hJ3kL9pO0iU2
   Body: the raw bytes of /Users/me/q3-growth.html. Not multipart, not base64.";
 
@@ -1068,16 +1191,6 @@ Upload within 30 minutes, up to 10 MB:
         assert_eq!(combination_error(&file).as_deref(), Some(expected));
         // New text would go live at once, keeping the Page's access: refused too.
         assert_eq!(combination_error(&text).as_deref(), Some(expected));
-    }
-
-    #[test]
-    fn a_confirmation_with_access_is_refused_the_same_way() {
-        let mut confirm = params("save");
-        confirm.url = Some("https://alicia.linklyai.page/q3-growth".into());
-        confirm.confirm_sensitive = Some("0d4e3a9c-1111-4000-8000-000000000003".into());
-        confirm.access = Some("public".into());
-        assert!(combination_error(&confirm)
-            .is_some_and(|message| message.starts_with("--access is for a new Page")));
     }
 
     #[test]

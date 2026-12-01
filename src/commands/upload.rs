@@ -121,8 +121,8 @@ pub(crate) fn print_answer(text: &str, answer: &serde_json::Value, json_mode: bo
 
 /// An upload's answer as `--json` prints it. As for every command that calls
 /// a tool, `status` says the command succeeded (print_result writes it); the
-/// upload's own status (published, needs_confirmation, awaiting_publish,
-/// superseded) is its `outcome`, as `pages` writes it.
+/// upload's own status (published, awaiting_publish, superseded) is its
+/// `outcome`, as `pages` writes it.
 fn json_answer(answer: &serde_json::Value) -> serde_json::Value {
     let mut answer = answer.clone();
     if let Some(object) = answer.as_object_mut() {
@@ -348,12 +348,12 @@ mod tests {
     #[tokio::test]
     async fn a_whole_answer_comes_back_as_sent() {
         let file = temp_file(b"hello pages");
-        let url = answer_once(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 31\r\nconnection: close\r\n\r\n{\"status\":\"needs_confirmation\"}").await;
+        let url = answer_once(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 29\r\nconnection: close\r\n\r\n{\"status\":\"awaiting_publish\"}").await;
 
         let (status, text) = send(&url, file.path()).await.expect("answered");
 
         assert_eq!(status, reqwest::StatusCode::OK);
-        assert_eq!(text, r#"{"status":"needs_confirmation"}"#);
+        assert_eq!(text, r#"{"status":"awaiting_publish"}"#);
     }
 
     #[tokio::test]
@@ -411,16 +411,16 @@ mod tests {
     #[test]
     fn json_gives_the_uploads_own_status_as_its_outcome() {
         let answer = serde_json::json!({
-            "status": "needs_confirmation",
+            "status": "superseded",
             "url": "https://alicia.linklyai.page/q3-growth",
-            "upload_id": "0d4e3a9c-1111-4000-8000-000000000003",
+            "manage_url": "https://linkly.ai/dashboard/pages/q3-growth",
         });
         assert_eq!(
             json_answer(&answer),
             serde_json::json!({
-                "outcome": "needs_confirmation",
+                "outcome": "superseded",
                 "url": "https://alicia.linklyai.page/q3-growth",
-                "upload_id": "0d4e3a9c-1111-4000-8000-000000000003",
+                "manage_url": "https://linkly.ai/dashboard/pages/q3-growth",
             })
         );
     }
