@@ -1151,7 +1151,7 @@ impl StdioBridgeHandler {
             \nPublic Pages can be opened by anyone and may appear in search engines; once your \
             Linkly AI Pages homepage launches, they are listed there and in RSS. Email allow-lists \
             are not available yet.\
-            \nLimits: Free 10 MB per file and 50 Pages; Pro 100 MB and 1000 Pages.\
+            \nLimits: Free 8 MB per file and 50 Pages; Pro 100 MB and 1000 Pages.\
             \n\
             \nExamples:\
             \n{\"action\":\"save\",\"file_path\":\"/Users/me/reports/q3-growth.html\",\"description\":\"Q3 \
