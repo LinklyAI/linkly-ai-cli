@@ -887,7 +887,11 @@ impl StdioBridgeHandler {
     /// copy of its part does: the guide is most needed when something is broken.
     #[tool(
         name = "guide",
-        annotations(title = "Linkly AI Guide", read_only_hint = true),
+        annotations(
+            title = "Linkly AI Guide",
+            read_only_hint = true,
+            open_world_hint = false
+        ),
         description = "How to use Linkly AI's tools well: the search-then-read workflow, query tips, every tool's parameters and answers, fixes for errors, and how to use the Linkly AI app. Call it with no arguments at the start of a task for the overview and contents. Call it again with `search` when a parameter, an empty or wrong result, or an error is unclear, and with `read` to read one section. Read-only."
     )]
     async fn guide(
