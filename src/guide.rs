@@ -114,7 +114,7 @@ impl Guide {
     /// The tool call: a non-blank `read` (trimmed) wins over `search`; neither
     /// gives the overview. `None` stands for an omitted or `null` argument.
     pub fn answer(&self, search: Option<&str>, read: Option<&str>) -> Answer {
-        let read = read.map(str::trim).unwrap_or("");
+        let read = read.map(ws_trim).unwrap_or("");
         if !read.is_empty() {
             return self.read(read);
         }
@@ -153,7 +153,7 @@ impl Guide {
         if terms.is_empty() {
             return self.overview();
         }
-        let shown = query.trim();
+        let shown = ws_trim(query);
         let mut scored: Vec<(usize, usize, &GuideSection)> = Vec::new();
         for (order, s) in self.sections.iter().enumerate() {
             let head = format!("{} {}", s.id, s.title).to_lowercase();
@@ -194,7 +194,7 @@ impl Guide {
             out.push(format!("## `{}` {}", s.id, s.title));
             let mut ranked: Vec<(usize, usize, &str)> = Vec::new();
             for (i, line) in s.body.split('\n').enumerate() {
-                if line.trim().is_empty() {
+                if ws_trim(line).is_empty() {
                     continue;
                 }
                 let low = line.to_lowercase();
@@ -219,9 +219,25 @@ impl Guide {
     }
 }
 
+/// Whitespace is exactly this set on all three ends: Rust's, Python's and
+/// JavaScript's own definitions disagree on U+FEFF, U+0085 and U+001C-U+001F.
+fn is_ws(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t' | '\n' | '\r' | '\x0c' | '\x0b' | '\u{a0}' | '\u{3000}'
+    )
+}
+
+fn ws_trim(s: &str) -> &str {
+    s.trim_matches(is_ws)
+}
+
 fn query_terms(query: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
-    for t in query.to_lowercase().split_whitespace() {
+    for t in query.to_lowercase().split(is_ws) {
+        if t.is_empty() {
+            continue;
+        }
         if !terms.iter().any(|x| x == t) {
             terms.push(t.to_string());
         }
@@ -232,7 +248,7 @@ fn query_terms(query: &str) -> Vec<String> {
 
 /// Cut by characters (code points), as the reference implementation does.
 fn cut(line: &str) -> String {
-    let trimmed = line.trim();
+    let trimmed = ws_trim(line);
     if trimmed.chars().count() > HIT_LINE_CHARS {
         let mut s: String = trimmed.chars().take(HIT_LINE_CHARS).collect();
         s.push('…');
