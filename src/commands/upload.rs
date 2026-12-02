@@ -6,9 +6,13 @@
 //!
 //! The address must be a Linkly AI one: an answer an injected document steered
 //! could otherwise send a local file anywhere.
+//!
+//! The local images a Markdown or HTML file references go to the same upload,
+//! each at `{address}/assets/{path}`, before the document; the document then
+//! names how many went (`X-Linkly-Images`).
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::{http, output};
 
@@ -20,6 +24,8 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Cancelling is a small request; it does not hold the command up for long.
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(15);
+/// Reading the upload's own description is a small request too.
+const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Whether `address` is a Linkly AI upload address: the prefix, then the
 /// token (`upl_` + base64url), nothing else.
@@ -51,13 +57,59 @@ impl UploadFailure {
 }
 
 /// Endpoint errors another try can fix: the body or the service failed, the
-/// limiter asked to wait, or the address expired (a new save gives a new one).
+/// limiter asked to wait, the address expired (a new save gives a new one), or
+/// not every image arrived before the document (another try sends them again).
 const RETRYABLE_ERRORS: &[&str] = &[
     "incomplete_body",
     "temporarily_unavailable",
     "rate_limited",
     "expired",
+    "images_incomplete",
 ];
+
+/// A file as the command first saw it: its length and modification time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Snapshot {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+}
+
+impl Snapshot {
+    pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
+        Snapshot {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        }
+    }
+}
+
+/// What a PUT says about the file it sends, besides its length.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Body<'a> {
+    pub content_type: &'a str,
+    /// `X-Linkly-Images`: on a document, how many image paths went before it.
+    pub images: Option<usize>,
+    /// The file as it was when the images were found: a document must still be
+    /// the one its images were found in, an image the one that was measured.
+    /// Changed before or while it goes, the upload stops.
+    pub unchanged_since: Option<Snapshot>,
+}
+
+/// A document sent on its own.
+pub(crate) const DOCUMENT: Body<'static> = Body {
+    content_type: "application/octet-stream",
+    images: None,
+    unchanged_since: None,
+};
+
+/// The limits an upload takes images under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ImageLimits {
+    /// The document and its images together.
+    pub max_total_bytes: u64,
+    /// Image files, each counted once.
+    pub max_images: u64,
+}
 
 /// Send `file` to `address` and read the endpoint's answer: the answer as it
 /// came, parsed too, or what went wrong. How to try again is the caller's to
@@ -65,30 +117,100 @@ const RETRYABLE_ERRORS: &[&str] = &[
 pub(crate) async fn upload(
     address: &str,
     file: &Path,
+    body: Body<'_>,
 ) -> Result<(String, serde_json::Value), UploadFailure> {
-    let (status, text) = send(address, file).await?;
+    let (status, text) = send(address, file, body).await?;
     let answer: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
-        let message = answer
-            .get("message")
-            .and_then(|m| m.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("HTTP {status}"));
-        let code = answer.get("error").and_then(|c| c.as_str());
-        let retry = match code {
-            Some(code) => RETRYABLE_ERRORS.contains(&code),
-            None => status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS,
-        };
-        let code = code.unwrap_or("upload_failed");
-        return Err(UploadFailure::new(format!("{code}: {message}"), retry));
+        return Err(endpoint_failure(status, &answer));
     }
     if !is_upload_answer(&answer) {
-        return Err(UploadFailure::new(
-            "The upload's answer could not be read.".to_string(),
-            true,
-        ));
+        return Err(unreadable_answer());
     }
     Ok((text, answer))
+}
+
+/// The upload's limits for images, from its own description (a GET of the
+/// address); `None` when it takes no images.
+pub(crate) async fn image_limits(address: &str) -> Result<Option<ImageLimits>, UploadFailure> {
+    let client = http::client_builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(DESCRIBE_TIMEOUT)
+        .build()
+        .map_err(|e| UploadFailure::new(format!("Upload failed: {e}"), false))?;
+    let response =
+        client.get(address).send().await.map_err(|e| {
+            UploadFailure::new(format!("Upload failed: {}.", e.without_url()), true)
+        })?;
+    let status = response.status();
+    let text = response.text().await.map_err(|e| {
+        UploadFailure::new(
+            format!("The upload's answer was cut off: {}.", e.without_url()),
+            true,
+        )
+    })?;
+    let answer: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+    if !status.is_success() {
+        return Err(endpoint_failure(status, &answer));
+    }
+    if !is_upload_answer(&answer) {
+        return Err(unreadable_answer());
+    }
+    let number = |key: &str| answer.get(key).and_then(|n| n.as_u64());
+    Ok(number("max_total_bytes")
+        .zip(number("max_images"))
+        .map(|(max_total_bytes, max_images)| ImageLimits {
+            max_total_bytes,
+            max_images,
+        }))
+}
+
+/// Where an image of the upload at `address` goes: `{address}/assets/{path}`,
+/// each part of the path percent-encoded, so the endpoint decodes it back to
+/// the same path.
+pub(crate) fn image_address(address: &str, path: &str) -> String {
+    const PART: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    let parts: Vec<String> = path
+        .split('/')
+        .map(|part| percent_encoding::utf8_percent_encode(part, PART).to_string())
+        .collect();
+    format!("{address}/assets/{}", parts.join("/"))
+}
+
+/// An endpoint error: its code and message, and whether another try can work.
+fn endpoint_failure(status: reqwest::StatusCode, answer: &serde_json::Value) -> UploadFailure {
+    let message = answer
+        .get("message")
+        .and_then(|m| m.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("HTTP {status}"));
+    let code = answer.get("error").and_then(|c| c.as_str());
+    let retry = match code {
+        Some(code) => RETRYABLE_ERRORS.contains(&code),
+        None => status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS,
+    };
+    let code = code.unwrap_or("upload_failed");
+    UploadFailure::new(format!("{code}: {message}"), retry)
+}
+
+/// A successful answer garbled on the way.
+fn unreadable_answer() -> UploadFailure {
+    UploadFailure::new("The upload's answer could not be read.".to_string(), true)
+}
+
+/// `file` is no longer what the command measured.
+fn changed(file: &Path) -> UploadFailure {
+    UploadFailure::new(
+        format!(
+            "file_changed: {} changed while it was being uploaded.",
+            file.display()
+        ),
+        true,
+    )
 }
 
 /// Cancel the upload at `address`, to which nothing will be sent, so that it
@@ -144,9 +266,13 @@ fn is_upload_answer(answer: &serde_json::Value) -> bool {
 
 /// PUT `file` to `address`: the endpoint's status and its whole answer, or
 /// what to tell the user when there is none.
-async fn send(address: &str, file: &Path) -> Result<(reqwest::StatusCode, String), UploadFailure> {
-    let size = match tokio::fs::metadata(file).await {
-        Ok(meta) if meta.is_file() => meta.len(),
+async fn send(
+    address: &str,
+    file: &Path,
+    body: Body<'_>,
+) -> Result<(reqwest::StatusCode, String), UploadFailure> {
+    let meta = match tokio::fs::metadata(file).await {
+        Ok(meta) if meta.is_file() => meta,
         Ok(_) => {
             return Err(UploadFailure::new(
                 format!("{} is not a file", file.display()),
@@ -160,6 +286,13 @@ async fn send(address: &str, file: &Path) -> Result<(reqwest::StatusCode, String
             ))
         }
     };
+    if body
+        .unchanged_since
+        .is_some_and(|then| then != Snapshot::of(&meta))
+    {
+        return Err(changed(file));
+    }
+    let size = meta.len();
     let handle = tokio::fs::File::open(file)
         .await
         .map_err(|e| UploadFailure::new(format!("Cannot read {}: {e}", file.display()), false))?;
@@ -168,10 +301,14 @@ async fn send(address: &str, file: &Path) -> Result<(reqwest::StatusCode, String
         .timeout(UPLOAD_TIMEOUT)
         .build()
         .map_err(|e| UploadFailure::new(format!("Upload failed: {e}"), false))?;
-    let response = client
+    let mut request = client
         .put(address)
         .header(reqwest::header::CONTENT_LENGTH, size)
-        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+        .header(reqwest::header::CONTENT_TYPE, body.content_type);
+    if let Some(images) = body.images {
+        request = request.header("X-Linkly-Images", images.to_string());
+    }
+    let response = request
         .body(reqwest::Body::from(handle))
         .send()
         .await
@@ -184,6 +321,16 @@ async fn send(address: &str, file: &Path) -> Result<(reqwest::StatusCode, String
             true,
         )
     })?;
+    // Rewritten while it was on its way: what went may be part old, part new.
+    if let Some(then) = body.unchanged_since.filter(|_| status.is_success()) {
+        let now = tokio::fs::metadata(file)
+            .await
+            .ok()
+            .map(|meta| Snapshot::of(&meta));
+        if now != Some(then) {
+            return Err(changed(file));
+        }
+    }
     Ok((status, text))
 }
 
@@ -261,7 +408,8 @@ mod tests {
     }
 
     /// Reads one request off `socket`: head, then the body up to Content-Length.
-    async fn read_request(socket: &mut tokio::net::TcpStream) {
+    /// Hands over the head.
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
         use tokio::io::AsyncReadExt;
         let mut request = Vec::new();
         let mut buf = vec![0u8; 64 * 1024];
@@ -287,6 +435,31 @@ mod tests {
             }
             request.extend_from_slice(&buf[..n]);
         }
+        String::from_utf8_lossy(&request[..start]).to_string()
+    }
+
+    /// A server that takes one request whole, writes `response` back, and
+    /// hands over the request's head.
+    async fn head_once(response: &'static [u8]) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let head = read_request(&mut socket).await;
+            socket.write_all(response).await.unwrap();
+            head
+        });
+        (format!("http://{addr}/v1/uploads/upl_test"), handle)
+    }
+
+    /// A JSON answer with its length.
+    fn json_response(status: &str, body: &str) -> &'static [u8] {
+        let response = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        Box::leak(response.into_bytes().into_boxed_slice())
     }
 
     /// A server that takes one upload and writes `response` back.
@@ -333,7 +506,7 @@ mod tests {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 64\r\nconnection: close\r\n\r\n{\"status\":").await;
 
-        let error = send(&url, file.path()).await.unwrap_err();
+        let error = send(&url, file.path(), DOCUMENT).await.unwrap_err();
 
         assert!(
             error.message.starts_with("The upload's answer was cut off"),
@@ -350,7 +523,7 @@ mod tests {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 29\r\nconnection: close\r\n\r\n{\"status\":\"awaiting_publish\"}").await;
 
-        let (status, text) = send(&url, file.path()).await.expect("answered");
+        let (status, text) = send(&url, file.path(), DOCUMENT).await.expect("answered");
 
         assert_eq!(status, reqwest::StatusCode::OK);
         assert_eq!(text, r#"{"status":"awaiting_publish"}"#);
@@ -361,7 +534,7 @@ mod tests {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 413 Payload Too Large\r\ncontent-type: application/json\r\ncontent-length: 60\r\nconnection: close\r\n\r\n{\"error\":\"file_too_large\",\"message\":\"Over the 10 MB limit.\"}").await;
 
-        let error = upload(&url, file.path()).await.unwrap_err();
+        let error = upload(&url, file.path(), DOCUMENT).await.unwrap_err();
 
         assert_eq!(error.message, "file_too_large: Over the 10 MB limit.");
         // The same file is refused again: no retry is offered.
@@ -373,7 +546,7 @@ mod tests {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: 102\r\nconnection: close\r\n\r\n{\"error\":\"temporarily_unavailable\",\"message\":\"The upload could not be processed. Retry the same PUT.\"}").await;
 
-        let error = upload(&url, file.path()).await.unwrap_err();
+        let error = upload(&url, file.path(), DOCUMENT).await.unwrap_err();
 
         assert!(error.message.starts_with("temporarily_unavailable: "));
         assert!(error.retry);
@@ -384,7 +557,7 @@ mod tests {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 502 Bad Gateway\r\ncontent-type: text/plain\r\ncontent-length: 11\r\nconnection: close\r\n\r\nbad gateway").await;
 
-        let error = upload(&url, file.path()).await.unwrap_err();
+        let error = upload(&url, file.path(), DOCUMENT).await.unwrap_err();
 
         assert_eq!(error.message, "upload_failed: HTTP 502 Bad Gateway");
         assert!(error.retry);
@@ -425,12 +598,115 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_image_address_encodes_each_part_of_its_path() {
+        let base = "https://api.linkly.ai/v1/uploads/upl_abc";
+        assert_eq!(
+            image_address(base, "img/截图 (1).png"),
+            format!("{base}/assets/img/%E6%88%AA%E5%9B%BE%20%281%29.png")
+        );
+        assert_eq!(
+            image_address(base, "a%b/c?d#e.png"),
+            format!("{base}/assets/a%25b/c%3Fd%23e.png")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_image_goes_with_its_type_and_a_document_says_how_many_went_before_it() {
+        let file = temp_file(b"\x89PNG\r\n\x1a\nimage");
+        let (url, head) = head_once(json_response("200 OK", r#"{"status":"stored"}"#)).await;
+        let image = Body {
+            content_type: "image/png",
+            images: None,
+            unchanged_since: None,
+        };
+        upload(&image_address(&url, "img/a.png"), file.path(), image)
+            .await
+            .expect("stored");
+        let head = head.await.unwrap().to_ascii_lowercase();
+        assert!(
+            head.starts_with("put /v1/uploads/upl_test/assets/img/a.png "),
+            "{head}"
+        );
+        assert!(head.contains("content-type: image/png"), "{head}");
+        assert!(!head.contains("x-linkly-images"), "{head}");
+
+        let (url, head) =
+            head_once(json_response("200 OK", r#"{"status":"awaiting_publish"}"#)).await;
+        let document = Body {
+            images: Some(3),
+            ..DOCUMENT
+        };
+        upload(&url, file.path(), document).await.expect("uploaded");
+        let head = head.await.unwrap().to_ascii_lowercase();
+        assert!(head.contains("x-linkly-images: 3"), "{head}");
+        assert!(
+            head.contains("content-type: application/octet-stream"),
+            "{head}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_changed_since_it_was_measured_is_not_sent() {
+        let file = temp_file(b"hello pages");
+        let then = Snapshot {
+            len: 3,
+            modified: None,
+        };
+        // Nothing listens there: the change is caught before any connection.
+        let body = Body {
+            unchanged_since: Some(then),
+            ..DOCUMENT
+        };
+        let error = send("http://127.0.0.1:9/v1/uploads/upl_test", file.path(), body)
+            .await
+            .unwrap_err();
+        assert!(
+            error.message.starts_with("file_changed: "),
+            "{}",
+            error.message
+        );
+        assert!(error.retry);
+    }
+
+    #[tokio::test]
+    async fn the_image_limits_come_from_the_uploads_description() {
+        let url = answer_once(json_response(
+            "200 OK",
+            r#"{"status":"pending","max_total_bytes":8000000,"max_images":50}"#,
+        ))
+        .await;
+        assert_eq!(
+            image_limits(&url).await.expect("described"),
+            Some(ImageLimits {
+                max_total_bytes: 8_000_000,
+                max_images: 50
+            })
+        );
+
+        let url = answer_once(json_response(
+            "200 OK",
+            r#"{"status":"pending","max_total_bytes":null,"max_images":null}"#,
+        ))
+        .await;
+        assert_eq!(image_limits(&url).await.expect("described"), None);
+
+        let url = answer_once(json_response(
+            "410 Gone",
+            r#"{"error":"expired","message":"This upload address has expired."}"#,
+        ))
+        .await;
+        let error = image_limits(&url).await.unwrap_err();
+        assert!(error.message.starts_with("expired: "), "{}", error.message);
+        assert!(error.retry);
+    }
+
     #[tokio::test]
     async fn a_success_comes_back_parsed_and_as_sent() {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 40\r\nconnection: close\r\n\r\n{\"status\":\"published\",\"access\":\"public\"}").await;
 
-        let (text, answer) = upload(&url, file.path()).await.expect("answered");
+        let (text, answer) = upload(&url, file.path(), DOCUMENT).await.expect("answered");
 
         assert_eq!(text, r#"{"status":"published","access":"public"}"#);
         assert_eq!(answer["access"], "public");

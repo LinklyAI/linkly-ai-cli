@@ -11,6 +11,7 @@ mod manifest;
 mod outcome;
 mod output;
 mod pages_gateway;
+mod pages_images;
 mod skills;
 #[cfg(test)]
 mod test_helpers;
