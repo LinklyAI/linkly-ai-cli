@@ -265,6 +265,10 @@ link the user named, e.g. when the Slot quota is full) — and the server instru
 describe that reach. The local bridge never advertises them: the desktop does not
 implement them, so the tool list matches what the upstream can actually serve.
 
+With `--remote` and several computers online, the tools that look on one of them take a
+`device` argument, and `list_libraries` shows which computers there are. The connecting
+assistant chooses per call; see [Several computers](#several-computers).
+
 Calls through the bridge carry the name the connecting application gives itself when it
 connects (Claude Desktop, for example, says `claude-ai`), so Desktop's access log shows
 which application read the documents; with `--remote` the name is sent to the gateway as
@@ -289,7 +293,8 @@ linkly doctor --endpoint http://192.168.1.100:60606/mcp --token abc123
 ```
 
 Runs a series of checks (port file, server reachability, auth, MCP round-trip, and for a
-connected remote tunnel whether the desktop answers) and reports pass/fail with actionable advice. Without a flag it checks the local desktop and — when
+connected remote tunnel whether the desktop answers, or with several computers online how many
+of them do) and reports pass/fail with actionable advice. Without a flag it checks the local desktop and — when
 credentials for them are saved — the remote gateway and the LAN desktop at once, in
 separate groups, and succeeds when at least one connection works. A flag narrows the run
 to that one connection, in the same format. `--json` returns
@@ -305,6 +310,18 @@ List all available knowledge libraries (useful with `search --library`):
 linkly list-libraries
 linkly list-libraries --remote
 ```
+
+### List Your Computers
+
+List the computers of your account that have remote access on, with their device ids and
+libraries. It asks the remote gateway, so it needs `linkly auth login` but no `--remote`:
+
+```bash
+linkly devices list
+```
+
+Use an id from it as `--remote --device <id>` on the other commands, see
+[Several computers](#several-computers).
 
 ### Read the Guide
 
@@ -416,6 +433,22 @@ Prefer to paste a key? Create one in the dashboard and save it instead:
 linkly auth set-key lkai_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
+### Several computers
+
+With several computers online on your account, each `--remote` command looks on one of them.
+Choose it with `--device`; without it, the gateway uses the default one:
+
+```bash
+linkly devices list                                          # which computers there are
+linkly search "budget report" --remote                       # the default one
+linkly search "budget report" --remote --device win-3c4d5e6f
+```
+
+If it is not on one computer, search the others too. Ids in the results name their computer
+(`local://win-3c4d5e6f/42`), so reading them needs no `--device`, and one `read` or `grep` can
+take ids from several computers. They work only with `--remote`. Paths, note ids and plain
+library names do not name their computer: pass `--device` with those.
+
 ### LAN mode setup
 
 ```bash
@@ -458,7 +491,7 @@ LINKLY_CONFIG_DIR=~/.linkly-alice linkly search "notes" --remote
 
 ## Options
 
-Connection options (`--lan`, `--endpoint`, `--token`, `--remote`) are available on `search`, `find-paths`, `analyze`, `explore`, `grep`, `outline`, `read`, `list`, `note-save`, `status`, `doctor`, and `list-libraries` commands. `mcp` accepts only `--remote`. `--json` and `--client` are available on all commands.
+Connection options (`--lan`, `--endpoint`, `--token`, `--remote`) are available on `search`, `find-paths`, `analyze`, `explore`, `grep`, `outline`, `read`, `list`, `note-save`, `status`, `doctor`, and `list-libraries` commands. `mcp` accepts only `--remote`. `--device` is available with `--remote` on `search`, `find-paths`, `analyze`, `explore`, `grep`, `outline`, `read`, `list` and `note-save`. `--json` and `--client` are available on all commands.
 
 ### Naming yourself with `--client`
 
@@ -489,6 +522,7 @@ never fails a call.
 | `--endpoint <url>` | LAN    | Connect to a specific MCP endpoint (e.g. `http://192.168.1.100:60606/mcp`), requires `--token`                                                |
 | `--token <token>`  | LAN    | Bearer token for LAN authentication (required with `--endpoint`, conflicts with `--remote`)                                                   |
 | `--remote`         | Remote | Connect via `https://mcp.linkly.ai` tunnel (conflicts with `--endpoint`, requires `auth login` or `auth set-key`)                             |
+| `--device <id>`    | Remote | Which of your computers to use, from `linkly devices list` (requires `--remote`; omit it for the default one)                                |
 | `--json`           | Global | One JSON object per result, errors included (for programs that parse the output)                                                              |
 | `--exit-code`      | Global | Exit 0 = results, 1 = nothing matched (search, find-paths, grep, list), 2 = failed                                                            |
 | `--client <name>`  | Global | Name the calling application, e.g. `--client claude-code`. Agents should always pass it; `linkly mcp` names its connecting application itself |

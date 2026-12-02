@@ -437,6 +437,7 @@ mod tests {
             is_remote: false,
             mode,
             client_name: None,
+            device: None,
         }
     }
 

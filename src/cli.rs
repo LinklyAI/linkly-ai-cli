@@ -14,6 +14,10 @@ Connections (commands that read or write documents):
               the tunnel (Pro, Desktop online) plus linked cloud:// libraries
               (any plan, Desktop may be offline). Sign in: `linkly auth login`
               (agents: see `linkly auth login --help`)
+              With several computers online, each command looks on one: choose
+              it with --device <id>, list them with `linkly devices list`. Ids
+              then name their computer (local://<device>/42) and work only
+              with --remote
   `linkly doctor` checks all of them; notes always live on the Desktop machine.
   `linkly pages` needs none of them: it goes to Linkly AI with the CLI's own sign-in.
 
@@ -85,6 +89,23 @@ pub struct ConnectionArgs {
     pub token: Option<String>,
 }
 
+/// Which of the user's computers a command uses, for the commands that look on one.
+#[derive(Args, Clone, Debug)]
+pub struct DeviceArgs {
+    /// Computer to use with --remote (see `linkly devices list`). Omit for the default one
+    // `conflicts_with_all` as well: --lan and --remote exclude each other, and
+    // clap drops a requirement that conflicts with an argument that is there.
+    #[arg(
+        long,
+        value_name = "ID",
+        value_hint = clap::ValueHint::Other,
+        value_parser = clap::builder::NonEmptyStringValueParser::new(),
+        requires = "remote",
+        conflicts_with_all = ["lan", "endpoint", "token"]
+    )]
+    pub device: Option<String>,
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// List all available knowledge libraries
@@ -95,12 +116,15 @@ pub enum Command {
 
     /// Get a bird's-eye overview of all documents or a specific library
     Explore {
-        /// Restrict to a specific library. Local: a plain name or local://<id>. Cloud (--remote only): cloud://<owner>/<slug>
+        /// Restrict to a specific library. Local: a plain name or local://<id> (with --remote also local://<device>/<name>). Cloud (--remote only): cloud://<owner>/<slug>
         #[arg(long, value_hint = clap::ValueHint::Other)]
         library: Option<String>,
 
         #[command(flatten)]
         conn: ConnectionArgs,
+
+        #[command(flatten)]
+        device: DeviceArgs,
     },
 
     /// Count and measure the indexed files: how many, how big, how old, by type, folder, time and more (JSON)
@@ -119,7 +143,7 @@ a cloud library is not counted (use `explore` for one).")]
         #[arg(long, value_hint = clap::ValueHint::Other, value_delimiter = ',')]
         sections: Vec<String>,
 
-        /// Restrict to one local library: a plain name or local://<id>
+        /// Restrict to one local library: a plain name or local://<id> (with --remote also local://<device>/<name>)
         #[arg(long, value_hint = clap::ValueHint::Other)]
         library: Option<String>,
 
@@ -145,6 +169,9 @@ a cloud library is not counted (use `explore` for one).")]
 
         #[command(flatten)]
         conn: ConnectionArgs,
+
+        #[command(flatten)]
+        device: DeviceArgs,
     },
 
     /// Locate folder paths by fuzzy keyword match (precursor to `search` when the actual path is unknown)
@@ -154,7 +181,7 @@ a cloud library is not counted (use `explore` for one).")]
         #[arg(long, value_hint = clap::ValueHint::Other, value_delimiter = ',', required = true)]
         patterns: Vec<String>,
 
-        /// Restrict to a specific library. Local: a plain name or local://<id>. Cloud (--remote only): cloud://<owner>/<slug>
+        /// Restrict to a specific library. Local: a plain name or local://<id> (with --remote also local://<device>/<name>). Cloud (--remote only): cloud://<owner>/<slug>
         #[arg(long, value_hint = clap::ValueHint::Other)]
         library: Option<String>,
 
@@ -164,6 +191,9 @@ a cloud library is not counted (use `explore` for one).")]
 
         #[command(flatten)]
         conn: ConnectionArgs,
+
+        #[command(flatten)]
+        device: DeviceArgs,
     },
 
     /// Search indexed documents with a natural-language question
@@ -195,7 +225,7 @@ year, or one with a word, runs both. cloud:// results carry no `matched_by`.")]
         #[arg(long, value_delimiter = ',')]
         r#type: Option<Vec<String>>,
 
-        /// Restrict search to a specific library. Local: a plain name or local://<id>. Cloud (--remote only): cloud://<owner>/<slug>
+        /// Restrict search to a specific library. Local: a plain name or local://<id> (with --remote also local://<device>/<name>). Cloud (--remote only): cloud://<owner>/<slug>
         #[arg(long, value_hint = clap::ValueHint::Other)]
         library: Option<String>,
 
@@ -225,6 +255,9 @@ year, or one with a word, runs both. cloud:// results carry no `matched_by`.")]
 
         #[command(flatten)]
         conn: ConnectionArgs,
+
+        #[command(flatten)]
+        device: DeviceArgs,
     },
 
     /// Locate specific lines within a document by regex pattern
@@ -270,6 +303,9 @@ year, or one with a word, runs both. cloud:// results carry no `matched_by`.")]
 
         #[command(flatten)]
         conn: ConnectionArgs,
+
+        #[command(flatten)]
+        device: DeviceArgs,
     },
 
     /// Get document outlines by IDs
@@ -284,6 +320,9 @@ year, or one with a word, runs both. cloud:// results carry no `matched_by`.")]
 
         #[command(flatten)]
         conn: ConnectionArgs,
+
+        #[command(flatten)]
+        device: DeviceArgs,
     },
 
     /// Read document content by ID
@@ -326,6 +365,9 @@ block reports total, has_more and next_annotations_offset.")]
 
         #[command(flatten)]
         conn: ConnectionArgs,
+
+        #[command(flatten)]
+        device: DeviceArgs,
     },
 
     /// List files in a folder or library, or your notes (no full-text matching)
@@ -340,7 +382,7 @@ block reports total, has_more and next_annotations_offset.")]
         #[arg(long, value_hint = clap::ValueHint::Other)]
         scope: String,
 
-        /// Which library to list (--scope library only; required there). Local: a plain name or local://<id>. Cloud (--remote only): cloud://<owner>/<slug>. See `linkly list-libraries`
+        /// Which library to list (--scope library only; required there). Local: a plain name or local://<id> (with --remote also local://<device>/<name>). Cloud (--remote only): cloud://<owner>/<slug>. See `linkly list-libraries`
         #[arg(long, value_hint = clap::ValueHint::Other)]
         library: Option<String>,
 
@@ -386,6 +428,9 @@ block reports total, has_more and next_annotations_offset.")]
 
         #[command(flatten)]
         conn: ConnectionArgs,
+
+        #[command(flatten)]
+        device: DeviceArgs,
     },
 
     /// Create or rewrite a markdown note on your Desktop
@@ -421,6 +466,9 @@ block reports total, has_more and next_annotations_offset.")]
 
         #[command(flatten)]
         conn: ConnectionArgs,
+
+        #[command(flatten)]
+        device: DeviceArgs,
     },
 
     /// Linkly AI Pages: publish a file or text as a web page, and manage your Pages
@@ -442,6 +490,12 @@ block reports total, has_more and next_annotations_offset.")]
     Pages {
         #[command(subcommand)]
         action: PagesAction,
+    },
+
+    /// Your computers that the remote gateway can reach
+    Devices {
+        #[command(subcommand)]
+        action: DevicesAction,
     },
 
     /// Show Desktop status: version, indexed documents, index state (gateway and tunnel with --remote)
@@ -546,6 +600,19 @@ too.")]
     Skills {
         #[command(subcommand)]
         action: SkillsAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DevicesAction {
+    /// List your computers that have remote access on, with their device ids and libraries
+    ///
+    /// Uses the account signed in to the CLI (`linkly auth login`). Pass a
+    /// device id to the other commands as `--remote --device <id>`
+    List {
+        /// Accepted like on the other commands: only the remote gateway knows the computers
+        #[arg(long, hide = true)]
+        remote: bool,
     },
 }
 
@@ -1080,6 +1147,75 @@ mod tests {
         // explanation, which beats clap's "unexpected argument".
         assert!(parse(&["mcp", "--endpoint", "http://x:1/mcp"]).is_ok());
         assert!(parse(&["mcp", "--lan"]).is_err());
+    }
+
+    /// The commands that look on one computer, with what each needs to parse.
+    const DEVICE_COMMANDS: [&[&str]; 9] = [
+        &["search", "q"],
+        &["explore"],
+        &["find-paths", "--patterns", "x"],
+        &["list", "--scope", "notes"],
+        &["analyze"],
+        &["outline", "local://1"],
+        &["grep", "x", "local://1"],
+        &["read", "local://1"],
+        &["note-save", "--mode", "create", "--content", "hi"],
+    ];
+
+    #[test]
+    fn device_goes_with_remote_only() {
+        for command in DEVICE_COMMANDS {
+            let with = |extra: &[&str]| parse(&[command, extra].concat());
+            assert!(with(&["--remote", "--device", "mac-1a2b3c4d"]).is_ok());
+            for refused in [
+                &["--device", "mac-1a2b3c4d"][..],
+                &["--lan", "--device", "mac-1a2b3c4d"],
+                &[
+                    "--endpoint",
+                    "http://x:1",
+                    "--token",
+                    "t",
+                    "--device",
+                    "mac-1a2b3c4d",
+                ],
+                // An unset variable in a script must not mean "the default one".
+                &["--remote", "--device", ""],
+                &["--remote", "--device"],
+            ] {
+                assert!(with(refused).is_err(), "{command:?} {refused:?}");
+            }
+        }
+        let cli = parse(&["read", "local://1", "--remote", "--device", "mac-1a2b3c4d"]).unwrap();
+        let Command::Read { device, .. } = cli.command else {
+            panic!("expected Read, got something else");
+        };
+        assert_eq!(device.device.as_deref(), Some("mac-1a2b3c4d"));
+    }
+
+    #[test]
+    fn commands_that_do_not_look_on_one_computer_take_no_device() {
+        for command in [
+            &["list-libraries"][..],
+            &["status"],
+            &["doctor"],
+            &["mcp"],
+            &["devices", "list"],
+            &["pages", "list"],
+        ] {
+            let args = [command, &["--remote", "--device", "mac-1a2b3c4d"]].concat();
+            assert!(parse(&args).is_err(), "{command:?}");
+            assert!(
+                parse(&[command, &["--remote"]].concat()).is_ok(),
+                "{command:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn devices_list_is_always_about_the_remote_gateway() {
+        assert!(parse(&["devices", "list"]).is_ok());
+        assert!(parse(&["devices"]).is_err());
+        assert!(parse(&["devices", "list", "--lan"]).is_err());
     }
 
     #[test]

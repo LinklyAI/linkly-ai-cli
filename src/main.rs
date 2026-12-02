@@ -21,7 +21,7 @@ mod version_check;
 use std::io::{IsTerminal, Write};
 
 use clap::Parser;
-use cli::{AuthAction, Cli, Command, ConnectionArgs};
+use cli::{AuthAction, Cli, Command, ConnectionArgs, DeviceArgs, DevicesAction};
 use outcome::Outcome;
 
 #[tokio::main]
@@ -171,6 +171,18 @@ fn resolve_conn(
     )
 }
 
+/// [`resolve_conn`] for the commands that look on one computer.
+fn resolve_device_conn(
+    conn: &ConnectionArgs,
+    device: DeviceArgs,
+    client: Option<&str>,
+) -> anyhow::Result<connection::ConnectionInfo> {
+    Ok(connection::ConnectionInfo {
+        device: device.device,
+        ..resolve_conn(conn, client)?
+    })
+}
+
 async fn run(cli: Cli) -> anyhow::Result<Outcome> {
     let json_mode = cli.json;
     // Who is calling. Global, so every command that opens a connection carries
@@ -248,8 +260,12 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
                 .await
                 .map(found)
         }
-        Command::Explore { library, conn } => {
-            let conn = resolve_conn(&conn, client)?;
+        Command::Explore {
+            library,
+            conn,
+            device,
+        } => {
+            let conn = resolve_device_conn(&conn, device, client)?;
             let client = client::McpClient::connect(&conn).await?;
             commands::explore::run(&client, &conn, library, json_mode)
                 .await
@@ -264,8 +280,9 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             modified_before,
             limit,
             conn,
+            device,
         } => {
-            let conn = resolve_conn(&conn, client)?;
+            let conn = resolve_device_conn(&conn, device, client)?;
             let client = client::McpClient::connect(&conn).await?;
             let input = commands::analyze::AnalyzeArgs {
                 sections,
@@ -285,8 +302,9 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             library,
             limit,
             conn,
+            device,
         } => {
-            let conn = resolve_conn(&conn, client)?;
+            let conn = resolve_device_conn(&conn, device, client)?;
             let client = client::McpClient::connect(&conn).await?;
             commands::find_paths::run(&client, &conn, patterns, library, limit, json_mode).await
         }
@@ -302,8 +320,9 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             scope,
             tags,
             conn,
+            device,
         } => {
-            let conn = resolve_conn(&conn, client)?;
+            let conn = resolve_device_conn(&conn, device, client)?;
             let client = client::McpClient::connect(&conn).await?;
             commands::search::run(
                 &client,
@@ -334,9 +353,10 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             offset,
             fuzzy_whitespace,
             conn,
+            device,
         } => {
             let doc_ids = doc_ids::resolve(&doc_ids)?;
-            let conn = resolve_conn(&conn, client)?;
+            let conn = resolve_device_conn(&conn, device, client)?;
             let client = client::McpClient::connect(&conn).await?;
             commands::grep::run(
                 &client,
@@ -355,9 +375,14 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             )
             .await
         }
-        Command::Outline { ids, expand, conn } => {
+        Command::Outline {
+            ids,
+            expand,
+            conn,
+            device,
+        } => {
             let ids = doc_ids::resolve(&ids)?;
-            let conn = resolve_conn(&conn, client)?;
+            let conn = resolve_device_conn(&conn, device, client)?;
             let client = client::McpClient::connect(&conn).await?;
             commands::outline::run(&client, &conn, &ids, expand, json_mode)
                 .await
@@ -371,9 +396,10 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             annotations_offset,
             image,
             conn,
+            device,
         } => {
             let ids = doc_ids::resolve(&ids)?;
-            let conn = resolve_conn(&conn, client)?;
+            let conn = resolve_device_conn(&conn, device, client)?;
             let client = client::McpClient::connect(&conn).await?;
             commands::read::run(
                 &client,
@@ -403,8 +429,9 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             snippet,
             no_snippet,
             conn,
+            device,
         } => {
-            let conn = resolve_conn(&conn, client)?;
+            let conn = resolve_device_conn(&conn, device, client)?;
             let client = client::McpClient::connect(&conn).await?;
             commands::list::run(
                 &client,
@@ -435,8 +462,9 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             tags,
             app_name,
             conn,
+            device,
         } => {
-            let conn = resolve_conn(&conn, client)?;
+            let conn = resolve_device_conn(&conn, device, client)?;
             let client = client::McpClient::connect(&conn).await?;
             commands::note_save::run(
                 &client,
@@ -451,6 +479,15 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             )
             .await
             .map(found)
+        }
+        Command::Devices {
+            action: DevicesAction::List { remote: _ },
+        } => {
+            let conn = connection::resolve(None, None, false, true, client)?;
+            let client = client::McpClient::connect(&conn).await?;
+            commands::devices::list(&client, &conn, json_mode)
+                .await
+                .map(found)
         }
         Command::Pages { action } => {
             let (params, conn) = commands::pages::PagesParams::from_action(action);

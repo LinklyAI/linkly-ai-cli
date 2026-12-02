@@ -7,6 +7,7 @@ use serde::Deserialize;
 use crate::cli::{ConnectionArgs, COMMUNITY_URL};
 use crate::client::McpClient;
 use crate::commands::auth::{mask_key, mask_lan_token, remote_key_origin};
+use crate::commands::devices::{self, OnlineComputer};
 use crate::connection::{self, ConnectionInfo, ConnectionMode, RemoteHealthResponse};
 
 /// Individual check result.
@@ -712,6 +713,13 @@ async fn check_remote_desktop(client: &McpClient, conn: &ConnectionInfo) -> Opti
 /// section, carry names and descriptions written by users.
 fn remote_desktop_check(answer: Result<&str, String>, latency: u64) -> Option<Check> {
     let probe_failed = answer.is_err();
+    let online = answer
+        .as_deref()
+        .map(devices::local_part)
+        .map(devices::online);
+    if let Ok(online @ [_, ..]) = online.as_deref() {
+        return Some(computers_check(online, latency));
+    }
     let (ok, detail, advice) = match answer {
         Ok(text) => {
             let local = text
@@ -728,7 +736,7 @@ fn remote_desktop_check(answer: Result<&str, String>, latency: u64) -> Option<Ch
                 (
                     false,
                     "The gateway got no answer through the tunnel".to_string(),
-                    Some("The Desktop may be busy or asleep, or its connection may have dropped.\n    Try again; if it keeps failing, restart Linkly AI Desktop. Pages and cloud libraries do not need it."),
+                    Some(NO_ANSWER_ADVICE),
                 )
             } else {
                 return None;
@@ -751,6 +759,41 @@ fn remote_desktop_check(answer: Result<&str, String>, latency: u64) -> Option<Ch
         latency_ms: Some(latency),
         advice: advice.map(str::to_string),
     })
+}
+
+const NO_ANSWER_ADVICE: &str = "The Desktop may be busy or asleep, or its connection may have dropped.\n    Try again; if it keeps failing, restart Linkly AI Desktop. Pages and cloud libraries do not need it.";
+
+/// The Desktop check when the gateway lists the account's computers one by one: it passes as
+/// soon as one of them answered.
+fn computers_check(online: &[OnlineComputer], latency: u64) -> Check {
+    let answered = online.iter().filter(|c| c.answered).count();
+    let detail = match (online.len(), answered) {
+        (1, 1) => "Answered a request through the tunnel".to_string(),
+        (1, _) => "The gateway got no answer through the tunnel".to_string(),
+        (total, 0) => {
+            format!("{total} computers online, none answered through the tunnel")
+        }
+        (total, _) => {
+            let silent: Vec<&str> = online
+                .iter()
+                .filter(|c| !c.answered)
+                .map(|c| c.name)
+                .collect();
+            let but = if silent.is_empty() {
+                String::new()
+            } else {
+                format!("; no answer from {}", silent.join(", "))
+            };
+            format!("{total} computers online, {answered} answered through the tunnel{but}. See `linkly devices list`")
+        }
+    };
+    Check {
+        name: "Desktop",
+        ok: answered > 0,
+        detail,
+        latency_ms: Some(latency),
+        advice: (answered == 0).then(|| NO_ANSWER_ADVICE.to_string()),
+    }
 }
 
 // ── Output formatters ───────────────────────────────────
@@ -944,6 +987,55 @@ mod tests {
         );
     }
 
+    const COMPUTERS: &str = "## Local devices (3 online, Pro plan allows 3)\n\nLocal libraries live on the user's computers.\n\n### Studio (device=\"mac-1a2b3c4d\", default)\n\n- local://mac-1a2b3c4d/notes\n\n### Windows 3c4d (device=\"win-3c4d5e6f\")\n\nNot used yet.\n\n### Mac 5e6f (device=\"mac-5e6f7a8b\")\n\nDid not answer, so its libraries are not listed.\n\n## Cloud libraries\n\nNone";
+
+    #[test]
+    fn the_desktop_check_counts_the_computers_that_answered() {
+        let check = |text: &str| remote_desktop_check(Ok(text), 3000).unwrap();
+        let some = check(COMPUTERS);
+        assert!(some.ok);
+        assert_eq!(some.name, "Desktop");
+        assert_eq!(
+            some.detail,
+            "3 computers online, 2 answered through the tunnel; no answer from Mac 5e6f. See `linkly devices list`"
+        );
+        assert!(some.advice.is_none());
+
+        let all = check(&COMPUTERS.replace("Did not answer, so", "Not used yet, and"));
+        assert_eq!(
+            (all.ok, all.detail.as_str()),
+            (
+                true,
+                "3 computers online, 3 answered through the tunnel. See `linkly devices list`"
+            )
+        );
+
+        let none = check(
+            &COMPUTERS
+                .replace("- local://mac-1a2b3c4d/notes", "Did not answer, so")
+                .replace("Not used yet.", "Did not answer, so"),
+        );
+        assert_eq!(
+            (none.ok, none.detail.as_str()),
+            (
+                false,
+                "3 computers online, none answered through the tunnel"
+            )
+        );
+        assert!(none.advice.is_some());
+
+        let one = check("## Local devices (1 online, Pro plan allows 3)\n\n### Studio (device=\"mac-1a2b3c4d\", default)\n\nNot used yet.");
+        assert_eq!(
+            (one.ok, one.detail.as_str()),
+            (true, "Answered a request through the tunnel")
+        );
+
+        // Remote access ended: nobody was asked.
+        let expired =
+            "## Local devices\n\nRemote access has expired on this account.\n\n## Cloud libraries";
+        assert!(remote_desktop_check(Ok(expired), 200).is_none());
+    }
+
     /// A remote gateway on loopback: health, the handshake, tools/list, and
     /// `list_libraries` answered with `libraries`, or with a JSON-RPC error
     /// when it is `None`.
@@ -1022,6 +1114,7 @@ mod tests {
             is_remote: true,
             mode: ConnectionMode::Remote,
             client_name: None,
+            device: None,
         }
     }
 
