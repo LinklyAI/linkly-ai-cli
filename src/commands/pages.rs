@@ -179,6 +179,12 @@ fn read_text(input: impl Read, max: usize, too_large: &'static str) -> Result<St
     String::from_utf8(text).map_err(|_| anyhow::anyhow!("stream did not contain valid UTF-8"))
 }
 
+/// Whether `text` is only white space, or the byte order mark some shells
+/// start a pipe with.
+fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || c == '\u{feff}')
+}
+
 /// The name HTML text goes by when it is sent as a file (`Payload::Text`). A
 /// new Page's link is made from it, so it is the title given, or else the
 /// text's own `<title>`, as for text saved in the call. A bare name, never a
@@ -626,6 +632,13 @@ pub fn prepare(
         Ok(content) => content,
         Err(e) => return output::print_error(&e.to_string(), json_mode),
     };
+    // A mistake, such as a pipe that got no input: it would leave the Page blank.
+    if content.as_deref().is_some_and(is_blank) {
+        return output::print_error(
+            "--content must not be empty: send the whole text of the Page.",
+            json_mode,
+        );
+    }
     // HTML text too long for the tool call goes to an upload address instead, as
     // a .html file would, under the name its link is made from.
     let (content, payload) = match content {
@@ -1466,6 +1479,16 @@ Upload within 30 minutes, up to 8 MB (Pro: up to 100 MB):
         let call = prepare(text_params("markdown", markdown), &no_conn(), false).expect("prepared");
         assert_eq!(call.payload, None);
         assert_eq!(call.args["content_type"], "markdown");
+    }
+
+    #[test]
+    fn text_with_nothing_in_it_is_refused() {
+        for content_type in ["markdown", "html"] {
+            for text in ["", " \r\n\t", "\u{feff}", "\u{feff}\r\n"] {
+                let save = text_params(content_type, text.to_string());
+                assert!(prepare(save, &no_conn(), true).is_err(), "{text:?}");
+            }
+        }
     }
 
     #[test]
