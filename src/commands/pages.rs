@@ -18,9 +18,10 @@ use anyhow::Result;
 
 use crate::cli::{ConnectionArgs, PagesAction};
 use crate::client::ToolFailure;
-use crate::commands::upload;
+use crate::commands::upload::{self, Snapshot, UploadFailure};
 use crate::output;
 use crate::pages_gateway::{PagesGateway, NOT_AVAILABLE};
+use crate::pages_images::{self, DocKind, FoundImage, Skipped};
 
 /// Read the text from stdin when `--content -`.
 const STDIN_SENTINEL: &str = "-";
@@ -536,8 +537,9 @@ impl Payload {
     }
 }
 
-/// Send the file or text a save registered and print the upload's answer. A
-/// failure says how to send it again when another try can work; for a file it
+/// Send the file or text a save registered, after a file's local images, and
+/// print the upload's answer. A failure says how to send it again when another
+/// try can work; for a file it
 /// is followed by the save's answer, which keeps the other ways to send one
 /// (curl, the browser link).
 async fn upload_file(
@@ -549,29 +551,64 @@ async fn upload_file(
 ) -> Result<()> {
     let what = payload.what();
     let is_text = matches!(payload, Payload::Text(_));
-    let sent = match payload {
-        Payload::File(path) => upload::upload(address, upload::Source::File(&path)).await,
-        Payload::Text(text) => upload::upload(address, upload::Source::Text(text)).await,
+    let failed = |failure: UploadFailure| {
+        print_upload_failure(failure, params, save_answer, what, json_mode)
     };
-    let (text, answer) = match sent {
-        Ok(answer) => answer,
-        Err(failure) => {
-            let mut message = failure.message;
-            if failure.retry {
-                message.push('\n');
-                message.push_str(&retry_advice(params, save_answer, what));
-            }
-            if !is_text {
-                message.push_str(
-                    "\n\nThe save's answer, with the upload address and the other ways to send the file:\n",
-                );
-                message.push_str(save_answer);
-            }
-            return output::print_error(&message, json_mode);
+    let images = match &payload {
+        Payload::File(file) => match find_images(address, file).await {
+            Ok(images) => images,
+            Err(failure) => return failed(failure),
+        },
+        Payload::Text(_) => Images::default(),
+    };
+    for image in &images.sending {
+        let body = upload::Body {
+            content_type: image.mime,
+            images: None,
+            unchanged_since: Some(Snapshot {
+                len: image.size,
+                modified: image.modified,
+            }),
+        };
+        if let Err(failure) = upload::upload(
+            &upload::image_address(address, &image.path),
+            upload::Source::File(&image.file),
+            body,
+        )
+        .await
+        {
+            // Without all its images the document is not sent: the Page would show them broken.
+            return failed(UploadFailure {
+                message: format!(
+                    "The image {} did not upload, so the file was not sent either. {}",
+                    image.file.display(),
+                    failure.message
+                ),
+                retry: failure.retry,
+            });
         }
+    }
+    let body = upload::Body {
+        images: (!images.sending.is_empty()).then_some(images.sending.len()),
+        unchanged_since: images.document,
+        ..upload::DOCUMENT
     };
+    let sent = match payload {
+        Payload::File(file) => upload::upload(address, upload::Source::File(&file), body).await,
+        Payload::Text(text) => upload::upload(address, upload::Source::Text(text), body).await,
+    };
+    let (text, mut answer) = match sent {
+        Ok(answer) => answer,
+        Err(failure) => return failed(failure),
+    };
+    if let (Some(report), Some(object)) = (&images.report, answer.as_object_mut()) {
+        object.insert("images".to_string(), report.json());
+    }
     upload::print_answer(&text, &answer, json_mode);
-    if !json_mode && save_answer.lines().any(|line| line == UPDATE_BY_URL_LINE) {
+    if let (false, Some(report)) = (json_mode, &images.report) {
+        println!("{}", report.text());
+    }
+    if !is_text && !json_mode && save_answer.lines().any(|line| line == UPDATE_BY_URL_LINE) {
         let url = answer
             .get("url")
             .and_then(|url| url.as_str())
@@ -579,6 +616,150 @@ async fn upload_file(
         println!("To update this Page later, pass its url: `linkly pages save --url {url} --file-path <file>`.");
     }
     Ok(())
+}
+
+/// A failed upload as the command prints it: what went wrong, how to send the
+/// file again when another try can work, and the save's answer.
+fn print_upload_failure(
+    failure: UploadFailure,
+    params: &PagesParams,
+    save_answer: &str,
+    what: &str,
+    json_mode: bool,
+) -> Result<()> {
+    let mut message = failure.message;
+    if failure.retry {
+        message.push('\n');
+        message.push_str(&retry_advice(params, save_answer, what));
+    }
+    if what == "file" {
+        message.push_str(
+            "\n\nThe save's answer, with the upload address and the other ways to send the file:\n",
+        );
+        message.push_str(save_answer);
+    }
+    output::print_error(&message, json_mode)
+}
+
+/// What goes with a Markdown or HTML file: the local images found in its
+/// folder when they fit the upload's limits, and what to say about them.
+#[derive(Debug, Default)]
+struct Images {
+    /// One PUT each, before the document.
+    sending: Vec<FoundImage>,
+    /// The document as it was when its images were found, when some go: it
+    /// must still be the same when it goes.
+    document: Option<Snapshot>,
+    /// `None` when the file references no local image.
+    report: Option<ImagesReport>,
+}
+
+/// The images of `file` that go to the upload at `address`. The upload's
+/// limits are asked for only when some can go; when it takes none (its
+/// limits are null) the file goes alone. A file that is not UTF-8 text goes
+/// alone too: the upload says what is wrong with it.
+async fn find_images(address: &str, file: &Path) -> Result<Images, UploadFailure> {
+    let (Some(kind), Some(root)) = (DocKind::of(file), file.parent()) else {
+        return Ok(Images::default());
+    };
+    // Measured before its images are found: the document sent must be this one.
+    let Ok(document) = std::fs::metadata(file).map(|meta| Snapshot::of(&meta)) else {
+        return Ok(Images::default());
+    };
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Ok(Images::default());
+    };
+    let scan = pages_images::scan(&text, kind, root);
+    let report = |uploaded: usize,
+                  over_limit: Option<upload::ImageLimits>,
+                  not_uploaded: Vec<Skipped>| ImagesReport {
+        uploaded,
+        not_uploaded,
+        over_limit,
+    };
+    if scan.images.is_empty() {
+        return Ok(Images {
+            report: (!scan.skipped.is_empty()).then(|| report(0, None, scan.skipped)),
+            ..Images::default()
+        });
+    }
+    let Some(limits) = upload::image_limits(address).await? else {
+        return Ok(Images::default());
+    };
+    let files = scan.distinct_files();
+    if files as u64 > limits.max_images
+        || document.len + scan.distinct_bytes() > limits.max_total_bytes
+    {
+        return Ok(Images {
+            report: Some(report(0, Some(limits), scan.skipped)),
+            ..Images::default()
+        });
+    }
+    Ok(Images {
+        report: Some(report(files, None, scan.skipped)),
+        sending: scan.images,
+        document: Some(document),
+    })
+}
+
+/// What the output says about a file's local images: how many went, which
+/// references did not and why, or that they were over the upload's limits.
+#[derive(Debug)]
+struct ImagesReport {
+    /// Image files sent, each counted once.
+    uploaded: usize,
+    /// References that cannot go, whatever the limits.
+    not_uploaded: Vec<Skipped>,
+    /// None went: they were over these limits.
+    over_limit: Option<upload::ImageLimits>,
+}
+
+impl ImagesReport {
+    /// `images` in the `--json` answer.
+    fn json(&self) -> serde_json::Value {
+        let not_uploaded: Vec<serde_json::Value> = self
+            .not_uploaded
+            .iter()
+            .map(|skipped| serde_json::json!({ "ref": skipped.reference, "reason": skipped.reason.code() }))
+            .collect();
+        serde_json::json!({
+            "uploaded": self.uploaded,
+            "not_uploaded": not_uploaded,
+            "over_limit": self.over_limit.is_some(),
+        })
+    }
+
+    /// The lines after the upload's answer.
+    fn text(&self) -> String {
+        if let Some(limits) = &self.over_limit {
+            return format!(
+                "Images: not uploaded, over the limit of {} images and {} in all.",
+                limits.max_images,
+                megabytes(limits.max_total_bytes)
+            );
+        }
+        let mut counts = Vec::new();
+        if self.uploaded > 0 {
+            counts.push(format!("{} uploaded", self.uploaded));
+        }
+        if !self.not_uploaded.is_empty() {
+            counts.push(format!("{} not uploaded", self.not_uploaded.len()));
+        }
+        let mut text = format!("Images: {}", counts.join("; "));
+        if self.not_uploaded.is_empty() {
+            text.push('.');
+        } else {
+            text.push(':');
+            for skipped in &self.not_uploaded {
+                text.push_str(&format!(
+                    "\n- {}: {}",
+                    skipped.reference,
+                    skipped.reason.text()
+                ));
+            }
+        }
+        text
+    }
 }
 
 /// The gateway's reason for refusing the arguments (JSON-RPC -32602): it says
@@ -921,6 +1102,9 @@ fn is_unknown_tool(err: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages_images::Reason;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn params(action: &str) -> PagesParams {
         PagesParams {
@@ -1731,5 +1915,275 @@ Upload within 30 minutes, up to 8 MB (Pro: up to 100 MB):
             ..no_conn()
         };
         assert!(prepare(params("list"), &remote, false).is_ok());
+    }
+
+    /// A server that answers each request in turn with the next of `answers`
+    /// (status line, JSON body); the heads it got are in `heads`.
+    async fn serve(
+        answers: Vec<(&'static str, &'static str)>,
+    ) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let seen = heads.clone();
+        let server = tokio::spawn(async move {
+            for (status, body) in answers {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buf = vec![0u8; 64 * 1024];
+                let (start, length) = loop {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    request.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                l.strip_prefix("content-length: ")
+                                    .map(|v| v.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        break (end + 4, length);
+                    }
+                };
+                while request.len() < start + length {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buf[..n]);
+                }
+                seen.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&request[..start]).to_ascii_lowercase());
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (format!("http://{addr}/v1/uploads/upl_test"), heads, server)
+    }
+
+    const LIMITS: &str = r#"{"status":"pending","max_total_bytes":8000000,"max_images":50}"#;
+    const STORED: &str = r#"{"status":"stored"}"#;
+    const PUBLISHED: &str = r#"{"status":"published","message":"Published."}"#;
+
+    /// `doc.md` in a folder of its own, with `img/a.png` beside it.
+    fn markdown_with_an_image(doc: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(root.join("img")).unwrap();
+        std::fs::write(root.join("img/a.png"), b"\x89PNG\r\n\x1a\nimage").unwrap();
+        std::fs::write(root.join("doc.md"), doc).unwrap();
+        (dir, root.join("doc.md"))
+    }
+
+    #[tokio::test]
+    async fn a_markdown_files_images_go_before_it_and_it_says_how_many_went() {
+        let (_dir, doc) =
+            markdown_with_an_image("![a](img/a.png) ![again](./img/a.png) ![gone](missing.png)");
+        let (url, heads, server) = serve(vec![
+            ("200 OK", LIMITS),
+            ("200 OK", STORED),
+            ("200 OK", PUBLISHED),
+        ])
+        .await;
+
+        upload_file(
+            &url,
+            Payload::File(doc),
+            &PagesParams::default(),
+            "The save's answer.",
+            true,
+        )
+        .await
+        .expect("uploaded");
+
+        let heads = heads.lock().unwrap().clone();
+        server.abort();
+        assert_eq!(heads.len(), 3, "{heads:?}");
+        assert!(
+            heads[0].starts_with("get /v1/uploads/upl_test "),
+            "{}",
+            heads[0]
+        );
+        assert!(
+            heads[1].starts_with("put /v1/uploads/upl_test/assets/img/a.png "),
+            "{}",
+            heads[1]
+        );
+        assert!(heads[1].contains("content-type: image/png"), "{}", heads[1]);
+        assert!(
+            heads[2].starts_with("put /v1/uploads/upl_test "),
+            "{}",
+            heads[2]
+        );
+        assert!(heads[2].contains("x-linkly-images: 1"), "{}", heads[2]);
+    }
+
+    #[tokio::test]
+    async fn over_the_limits_only_the_file_goes() {
+        let (_dir, doc) = markdown_with_an_image("![a](img/a.png)");
+        let none_fit = r#"{"status":"pending","max_total_bytes":8000000,"max_images":0}"#;
+        let (url, heads, server) = serve(vec![("200 OK", none_fit), ("200 OK", PUBLISHED)]).await;
+
+        upload_file(
+            &url,
+            Payload::File(doc),
+            &PagesParams::default(),
+            "The save's answer.",
+            true,
+        )
+        .await
+        .expect("uploaded");
+
+        let heads = heads.lock().unwrap().clone();
+        server.abort();
+        assert_eq!(heads.len(), 2, "{heads:?}");
+        assert!(
+            heads[1].starts_with("put /v1/uploads/upl_test "),
+            "{}",
+            heads[1]
+        );
+        assert!(!heads[1].contains("x-linkly-images"), "{}", heads[1]);
+    }
+
+    #[tokio::test]
+    async fn an_image_that_does_not_arrive_keeps_the_file_back() {
+        let (_dir, doc) = markdown_with_an_image("![a](img/a.png)");
+        let refused =
+            r#"{"error":"rate_limited","message":"Too many image uploads. Retry in a minute."}"#;
+        let (url, heads, server) = serve(vec![
+            ("200 OK", LIMITS),
+            ("429 Too Many Requests", refused),
+            ("200 OK", PUBLISHED),
+        ])
+        .await;
+
+        let result = upload_file(
+            &url,
+            Payload::File(doc),
+            &PagesParams::default(),
+            "The save's answer.",
+            true,
+        )
+        .await;
+
+        assert!(result.is_err());
+        let heads = heads.lock().unwrap().clone();
+        server.abort();
+        assert_eq!(heads.len(), 2, "the file is not sent: {heads:?}");
+    }
+
+    #[tokio::test]
+    async fn a_file_without_local_images_goes_alone_without_asking_the_upload() {
+        let (_dir, doc) = markdown_with_an_image("![remote](https://example.com/a.png) Just text.");
+        let (url, heads, server) = serve(vec![("200 OK", PUBLISHED)]).await;
+
+        upload_file(
+            &url,
+            Payload::File(doc),
+            &PagesParams::default(),
+            "The save's answer.",
+            true,
+        )
+        .await
+        .expect("uploaded");
+
+        let heads = heads.lock().unwrap().clone();
+        server.abort();
+        assert_eq!(heads.len(), 1, "{heads:?}");
+        assert!(!heads[0].contains("x-linkly-images"), "{}", heads[0]);
+    }
+
+    #[tokio::test]
+    async fn large_html_text_with_image_references_is_sent_without_local_images() {
+        let (_dir, doc) = markdown_with_an_image("![a](img/a.png)");
+        let image = doc.parent().unwrap().join("img/a.png");
+        let html = format!(
+            "<title>Gallery</title><img src=\"img/a.png\"><img src=\"{}\">{}",
+            image.display(),
+            "x".repeat(MAX_CONTENT_BYTES)
+        );
+        let size = html.len();
+        let call = prepare(text_params("html", html), &no_conn(), true).expect("prepared");
+        let (url, heads, server) = serve(vec![("200 OK", PUBLISHED)]).await;
+
+        upload_file(
+            &url,
+            call.payload.expect("text upload"),
+            &call.params,
+            SAVE_ANSWER,
+            true,
+        )
+        .await
+        .expect("uploaded");
+
+        server.await.unwrap();
+        let heads = heads.lock().unwrap();
+        assert_eq!(heads.len(), 1, "{heads:?}");
+        assert!(
+            heads[0].starts_with("put /v1/uploads/upl_test "),
+            "{}",
+            heads[0]
+        );
+        assert!(heads[0].contains(&format!("content-length: {size}\r\n")));
+        assert!(!heads[0].contains("x-linkly-images"), "{}", heads[0]);
+    }
+
+    #[test]
+    fn the_images_lines_say_what_went_and_why_the_rest_did_not() {
+        let skipped = vec![
+            Skipped {
+                reference: "../a.png".to_string(),
+                reason: Reason::OutsideFolder,
+            },
+            Skipped {
+                reference: "b.png".to_string(),
+                reason: Reason::NotFound,
+            },
+        ];
+        let report = ImagesReport {
+            uploaded: 4,
+            not_uploaded: skipped.clone(),
+            over_limit: None,
+        };
+        assert_eq!(
+            report.text(),
+            "Images: 4 uploaded; 2 not uploaded:\n- ../a.png: outside the file's folder\n- b.png: not found"
+        );
+        assert_eq!(
+            report.json(),
+            serde_json::json!({
+                "uploaded": 4,
+                "not_uploaded": [
+                    { "ref": "../a.png", "reason": "outside_folder" },
+                    { "ref": "b.png", "reason": "not_found" },
+                ],
+                "over_limit": false,
+            })
+        );
+        let all = ImagesReport {
+            uploaded: 2,
+            not_uploaded: Vec::new(),
+            over_limit: None,
+        };
+        assert_eq!(all.text(), "Images: 2 uploaded.");
+        let over = ImagesReport {
+            uploaded: 0,
+            not_uploaded: skipped,
+            over_limit: Some(upload::ImageLimits {
+                max_total_bytes: 8_000_000,
+                max_images: 50,
+            }),
+        };
+        assert_eq!(
+            over.text(),
+            "Images: not uploaded, over the limit of 50 images and 8 MB in all."
+        );
+        assert_eq!(over.json()["over_limit"], true);
+        assert_eq!(over.json()["not_uploaded"].as_array().unwrap().len(), 2);
     }
 }
