@@ -515,6 +515,26 @@ under oh-my-zsh); a bare zsh needs `autoload -Uz compinit && compinit` in
         action: AuthAction,
     },
 
+    /// How to use Linkly AI: workflow, search tips, commands, fixes for errors
+    #[command(long_about = "\
+How to use Linkly AI: workflow, search tips, commands, fixes for errors
+
+Without arguments, prints the overview and the list of sections. The guide is
+built into this binary, so it matches its commands and works offline.
+
+  linkly guide                       overview and contents
+  linkly guide --search \"time filter\"  sections matching these words
+  linkly guide workflow              one section, by its id")]
+    Guide {
+        /// Section id to print, from the contents or a search result
+        #[arg(conflicts_with = "search")]
+        id: Option<String>,
+
+        /// Words to look for, case-insensitive (quote several words)
+        #[arg(long, value_name = "WORDS")]
+        search: Option<String>,
+    },
+
     /// Install, update, or inspect the linkly-ai agent skill
     #[command(long_about = "\
 Install, update, or inspect the linkly-ai agent skill
@@ -547,7 +567,7 @@ pub enum PagesAction {
         #[arg(long, value_hint = clap::ValueHint::FilePath)]
         file_path: Option<String>,
 
-        /// The Markdown or HTML text itself instead of a file; '-' reads it from stdin. Needs --content-type
+        /// The Markdown or HTML text itself instead of a file; '-' reads it from stdin. Needs --content-type. HTML over 16 MiB is uploaded as a .html file would be, its link made from --title or its own <title>; Markdown stops at 16 MiB
         #[arg(long)]
         content: Option<String>,
 

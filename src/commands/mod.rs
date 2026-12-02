@@ -22,6 +22,7 @@ pub mod doctor;
 pub mod explore;
 pub mod find_paths;
 pub mod grep;
+pub mod guide;
 pub mod list;
 pub mod list_libraries;
 pub mod login;

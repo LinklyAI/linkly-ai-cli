@@ -125,6 +125,18 @@ fn with_notice(notice: Option<&str>, content: Vec<Content>) -> Vec<Content> {
     }
 }
 
+/// The upstream's own guide said the section id does not exist: its answer
+/// stands. Any other failure (no connection, a Desktop without the tool) is
+/// answered from the bundled copy instead.
+fn is_unknown_section(err: &anyhow::Error, guide: &crate::guide::Guide) -> bool {
+    let unknown = &guide.strings.unknown_id;
+    let prefix = &unknown[..unknown.find('"').unwrap_or(0)];
+    !prefix.is_empty()
+        && err
+            .downcast_ref::<ToolFailure>()
+            .is_some_and(|f| f.text.starts_with(prefix))
+}
+
 /// The upstream tool ran and said it failed (`isError: true`): the gateway's
 /// paywall, Desktop offline / unpaired / outdated / timed out notices, or a
 /// Desktop-side tool error. Hand it on as the same kind of result, text
@@ -220,6 +232,24 @@ fn upstream_http_status(err: &anyhow::Error) -> Option<u16> {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListLibrariesInput {}
+
+/// `guide`: verbatim with the Desktop (`mcp/schemas.rs`) and the gateway
+/// (tools-registry.ts).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GuideInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Keywords, matched case-insensitively as substrings of each section's title and text (the guide is in English). Returns the matching sections' ids, titles and matching lines. null = omitted."
+    )]
+    pub search: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "A section id from the contents or a search result, e.g. \"workflow\". Returns that section in full. Takes precedence over `search`. null = omitted."
+    )]
+    pub read: Option<String>,
+}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -852,6 +882,51 @@ pub struct LibraryLinkInput {
 
 #[tool_router]
 impl StdioBridgeHandler {
+    /// Forwarded, so the answer matches the upstream's tools. When the upstream
+    /// cannot answer (offline, or a Desktop from before the tool), the bundled
+    /// copy of its part does: the guide is most needed when something is broken.
+    #[tool(
+        name = "guide",
+        annotations(
+            title = "Linkly AI Guide",
+            read_only_hint = true,
+            open_world_hint = false
+        ),
+        description = "How to use Linkly AI's tools well: the search-then-read workflow, query tips, every tool's parameters and answers, fixes for errors, and how to use the Linkly AI app. Call it with no arguments at the start of a task for the overview and contents. Call it again with `search` when a parameter, an empty or wrong result, or an error is unclear, and with `read` to read one section. Read-only."
+    )]
+    async fn guide(
+        &self,
+        Parameters(input): Parameters<GuideInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let args = serde_json::to_value(&input)
+            .map_err(|e| McpError::internal_error(format!("Serialize error: {}", e), None))?;
+        let outcome = self.upstream.call_tool("guide", args).await;
+        let local = crate::guide::bundled(if self.upstream.is_remote {
+            crate::guide::Audience::Gateway
+        } else {
+            crate::guide::Audience::Desktop
+        });
+        match outcome {
+            Ok(text) => Ok(self.finish(vec![Content::text(text)])),
+            Err(err) if is_unknown_section(&err, local) => {
+                Ok(CallToolResult::error(vec![Content::text(
+                    err.downcast_ref::<ToolFailure>()
+                        .map(|f| f.text.clone())
+                        .unwrap_or_default(),
+                )]))
+            }
+            Err(_) => {
+                let answer = local.answer(input.search.as_deref(), input.read.as_deref());
+                let content = vec![Content::text(answer.text)];
+                Ok(if answer.is_error {
+                    CallToolResult::error(content)
+                } else {
+                    self.finish(content)
+                })
+            }
+        }
+    }
+
     // Every read-only tool carries an explicit `read_only_hint = true`: MCP
     // defaults the hint to false when absent, so annotating only some tools
     // would tell hint-aware clients (auto-approve read-only, badge writes)
@@ -1196,6 +1271,7 @@ impl StdioBridgeHandler {
 /// Initialize-time instructions for the local / LAN bridge — the desktop's own
 /// wording, unchanged: everything reachable is on this computer.
 pub(crate) const LOCAL_INSTRUCTIONS: &str = "Linkly AI — full-text search, document overview, reading and note-taking for the user's local computer.\n\
+                 Call 'guide' (no arguments) before your first search in a task for the workflow and the contents of the guide; call it again with `search` or `read` whenever a parameter, a result or an error is unclear.\n\
                  Workflow: (find_paths →) search → grep or outline → read\n\
                  1. Use 'list_libraries' to discover available knowledge libraries\n\
                  2. Use 'find_paths' BEFORE search when the user names a container by a fuzzy or cross-language word (\"WeChat\", \"Notion notes\") and the actual disk path is unknown — feed a distinctive segment of the result into search.path_glob\n\
@@ -1226,6 +1302,7 @@ pub(crate) const LOCAL_INSTRUCTIONS: &str = "Linkly AI — full-text search, doc
 /// and where notes live. Keep the two in lockstep with
 /// linkly-ai-api/src/mcp-gateway/tools-registry.ts MCP_INSTRUCTIONS.
 pub(crate) const REMOTE_INSTRUCTIONS: &str = "Linkly AI — full-text search, document overview, reading and note-taking across the user's local computer (through the desktop tunnel) and the cloud knowledge libraries linked to this account.\n\
+                 Call 'guide' (no arguments) before your first search in a task for the workflow and the contents of the guide; call it again with `search` or `read` whenever a parameter, a result or an error is unclear. It works even when the Desktop is offline.\n\
                  Workflow: (find_paths →) search → grep or outline → read\n\
                  1. Use 'list_libraries' to see the libraries that are searchable right now (local + linked cloud). To find a cloud library that is NOT linked yet, use 'library_search', then 'library_link' — do not send the user to the website for that\n\
                  2. Use 'find_paths' BEFORE search when the user names a container by a fuzzy or cross-language word (\"WeChat\", \"Notion notes\") and the actual disk path is unknown — feed a distinctive segment of the result into search.path_glob\n\
@@ -1323,6 +1400,24 @@ mod tests {
     // The gateway reports paywall / Desktop offline / timeout as `isError`
     // results. The bridge must hand them on as results, not -32603, so the
     // model reads the guidance instead of a bare protocol failure.
+    // The upstream's "no such section" stands; anything else (unreachable
+    // Desktop, a Desktop without the tool) falls back to the bundled guide.
+    #[test]
+    fn only_an_unknown_section_answer_is_kept_from_the_upstream() {
+        let guide = crate::guide::bundled(crate::guide::Audience::Desktop);
+        let unknown = guide.read("no-such-section").text;
+        let kept = anyhow::Error::new(ToolFailure { text: unknown });
+        assert!(is_unknown_section(&kept, guide));
+        let offline = anyhow::Error::new(ToolFailure {
+            text: "Linkly AI desktop app is not running".to_string(),
+        });
+        assert!(!is_unknown_section(&offline, guide));
+        assert!(!is_unknown_section(
+            &anyhow::anyhow!("unknown tool: guide"),
+            guide
+        ));
+    }
+
     #[test]
     fn tool_failure_becomes_error_result_with_text() {
         let err: anyhow::Error = ToolFailure {
@@ -1804,6 +1899,7 @@ mod tests {
                 "explore",
                 "find_paths",
                 "grep",
+                "guide",
                 "list",
                 "list_libraries",
                 "note_save",
@@ -1825,6 +1921,7 @@ mod tests {
                 "explore",
                 "find_paths",
                 "grep",
+                "guide",
                 "library_link",
                 "library_search",
                 "list",
