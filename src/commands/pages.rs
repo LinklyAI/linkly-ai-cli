@@ -7,7 +7,9 @@
 //! the gateway would refuse are named in CLI spelling before the tool call
 //! (as `note-save` does), and a `save` with `--file-path` sends the file to
 //! the upload address its answer gives and prints the upload's answer
-//! (upload.rs), unless `--access` meets a Page that already exists.
+//! (upload.rs), unless `--access` meets a Page that already exists. HTML
+//! text too long for the tool call is saved the same way, as a .html file
+//! would be.
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,8 +25,22 @@ use crate::pages_gateway::{PagesGateway, NOT_AVAILABLE};
 /// Read the text from stdin when `--content -`.
 const STDIN_SENTINEL: &str = "-";
 
-/// The largest text the gateway takes (16 MiB); one byte more tells "over".
+/// The largest text the tool call takes (16 MiB): it arrives whole, in the
+/// call. One byte more tells "over".
 const MAX_CONTENT_BYTES: usize = 16 * 1024 * 1024;
+
+/// HTML text past MAX_CONTENT_BYTES is sent to an upload address instead, as a
+/// .html file would be (`Payload::Text`). One upload carries at most 100 MB
+/// (see `run`), so stdin is read no further than that.
+const MAX_UPLOAD_TEXT_BYTES: usize = 100_000_000;
+
+/// The longest name HTML text goes by when it is sent as a file: as much as a
+/// Page keeps of its title.
+const TEXT_NAME_MAX_CHARS: usize = 200;
+
+/// How much of a `<title>` that name is made from: more than it keeps, and not
+/// the rest of a document whose title ends late.
+const TITLE_READ_MAX_CHARS: usize = 4096;
 
 /// The `pages` arguments, in the tool's own names.
 #[derive(Default)]
@@ -130,22 +146,126 @@ impl PagesParams {
     }
 }
 
-fn read_content(content: &str) -> Result<String> {
+/// The text of `--content`, from stdin when `-`. HTML is read on past what the
+/// tool call takes, as it can be sent as a file (`Payload::Text`).
+fn read_content(content: &str, html: bool) -> Result<String> {
     if content != STDIN_SENTINEL {
         return Ok(content.to_string());
     }
-    let mut body = String::new();
-    std::io::stdin()
-        .take(MAX_CONTENT_BYTES as u64 + 1)
-        .read_to_string(&mut body)?;
-    if body.len() > MAX_CONTENT_BYTES {
-        anyhow::bail!(
-            "file_too_large: The text on stdin is over 16 MiB (16,777,216 bytes), the most --content takes on any plan. \
-             Nothing was sent. Shorten it, or save it to a file and publish that with --file-path: \
-             an HTML file can be larger, up to 100 MB on Pro."
-        );
+    let (max, too_large) = if html {
+        (
+            MAX_UPLOAD_TEXT_BYTES,
+            "file_too_large: The text on stdin is over 100 MB (100,000,000 bytes), more than one upload carries. \
+             Nothing was sent. Make it smaller, or split it into several Pages.",
+        )
+    } else {
+        (
+            MAX_CONTENT_BYTES,
+            "file_too_large: The text on stdin is over 16 MiB (16,777,216 bytes), the most --content takes for \
+             Markdown on any plan. Nothing was sent. Shorten it, or split it into several Pages.",
+        )
+    };
+    read_text(std::io::stdin().lock(), max, too_large)
+}
+
+/// The text of `input`, refused with `too_large` past `max` bytes.
+fn read_text(input: impl Read, max: usize, too_large: &'static str) -> Result<String> {
+    let mut text = Vec::new();
+    input.take(max as u64 + 1).read_to_end(&mut text)?;
+    // Before the encoding: the one byte more can be the start of a character.
+    if text.len() > max {
+        anyhow::bail!(too_large);
     }
-    Ok(body)
+    String::from_utf8(text).map_err(|_| anyhow::anyhow!("stream did not contain valid UTF-8"))
+}
+
+/// Whether `text` is only white space, or the byte order mark some shells
+/// start a pipe with.
+fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || c == '\u{feff}')
+}
+
+/// The name HTML text goes by when it is sent as a file (`Payload::Text`). A
+/// new Page's link is made from it, so it is the title given, or else the
+/// text's own `<title>`, as for text saved in the call. A bare name, never a
+/// path: separators and line breaks become spaces, so the gateway takes it
+/// whole and its answer keeps one line per line.
+fn text_file_name(title: Option<&str>, html: &str) -> String {
+    let name = title
+        .map(str::to_string)
+        .or_else(|| html_title(html))
+        .unwrap_or_default();
+    let name = name
+        .split(|c: char| c == '/' || c == '\\' || c.is_control() || c.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let name: String = name.chars().take(TEXT_NAME_MAX_CHARS).collect();
+    let name = name.trim_end();
+    format!("{}.html", if name.is_empty() { "Untitled" } else { name })
+}
+
+/// The text of an HTML document's first `<title>`, read as the gateway reads the
+/// title of text saved in the call; `None` without one.
+fn html_title(html: &str) -> Option<String> {
+    let open = find_ignoring_case(html.as_bytes(), b"<title")?;
+    let start = open + html[open..].find('>')? + 1;
+    let length = find_ignoring_case(&html.as_bytes()[start..], b"</title>")?;
+    let title: String = html[start..start + length]
+        .chars()
+        .take(TITLE_READ_MAX_CHARS)
+        .collect();
+    Some(decode_references(&title))
+}
+
+/// `text` with the character references decoded that the gateway decodes in a
+/// title; any other stays as written.
+fn decode_references(text: &str) -> String {
+    let mut parts = text.split('&');
+    let mut decoded = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        match part
+            .split_once(';')
+            .and_then(|(name, rest)| Some((referenced_char(name)?, rest)))
+        {
+            Some((c, rest)) => {
+                decoded.push(c);
+                decoded.push_str(rest);
+            }
+            None => {
+                decoded.push('&');
+                decoded.push_str(part);
+            }
+        }
+    }
+    decoded
+}
+
+/// What `&name;` stands for: `amp`, `#39` or `#x27`, among others.
+fn referenced_char(name: &str) -> Option<char> {
+    if let Some(number) = name.strip_prefix('#') {
+        let code = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => number.parse(),
+        };
+        return char::from_u32(code.ok()?);
+    }
+    match name.to_ascii_lowercase().as_str() {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some(' '),
+        _ => None,
+    }
+}
+
+/// Where `needle` (ASCII) first is in `haystack`, whatever the case of its letters.
+fn find_ignoring_case(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// The tool arguments for `params`; `content` already read. With `--json` the answer comes as JSON, as for the
@@ -362,10 +482,11 @@ fn access_kept_message(answer: &str) -> String {
     )
 }
 
-/// How to send the file again after a failed upload: another save of the same
-/// Page, which starts a new upload. A new Page is named by its link, or the
-/// save would make a second one; `--access` goes, since the Page exists now.
-fn retry_advice(params: &PagesParams, answer: &str) -> String {
+/// How to send the file or text (`what`) again after a failed upload: another
+/// save of the same Page, which starts a new upload. A new Page is named by its
+/// link, or the save would make a second one; `--access` goes, since the Page
+/// exists now.
+fn retry_advice(params: &PagesParams, answer: &str, what: &str) -> String {
     let link = params.url.as_deref().or_else(|| new_page_link(answer));
     let how = match (link, params.url.is_some(), params.access.is_some()) {
         (Some(link), _, true) => {
@@ -374,31 +495,78 @@ fn retry_advice(params: &PagesParams, answer: &str) -> String {
         (Some(link), false, false) => format!("run the same save again with --url {link}"),
         _ => "run the same save again".to_string(),
     };
-    format!("To send the file again, {how}: it starts a new upload of the same Page.")
+    format!("To send the {what} again, {how}: it starts a new upload of the same Page.")
 }
 
-/// Send the file a save registered and print the upload's answer. A failure
-/// says how to send the file again when another try can work, followed by the
-/// save's answer, which keeps the other ways to send it (curl, the browser link).
+/// What a save sends to the upload address its answer gives.
+#[derive(Debug, PartialEq)]
+enum Payload {
+    /// `--file-path`, under its absolute path.
+    File(PathBuf),
+    /// `--content` HTML too long for the tool call, sent as a .html file would be.
+    Text(Vec<u8>),
+}
+
+impl Payload {
+    fn size(&self) -> u64 {
+        match self {
+            Payload::File(path) => std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
+            Payload::Text(text) => text.len() as u64,
+        }
+    }
+
+    /// The extension the upload's limit is given for.
+    fn ext(&self) -> String {
+        match self {
+            Payload::File(path) => path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default()
+                .to_lowercase(),
+            Payload::Text(_) => "html".to_string(),
+        }
+    }
+
+    /// What the messages call it.
+    fn what(&self) -> &'static str {
+        match self {
+            Payload::File(_) => "file",
+            Payload::Text(_) => "text",
+        }
+    }
+}
+
+/// Send the file or text a save registered and print the upload's answer. A
+/// failure says how to send it again when another try can work; for a file it
+/// is followed by the save's answer, which keeps the other ways to send one
+/// (curl, the browser link).
 async fn upload_file(
     address: &str,
-    file: &Path,
+    payload: Payload,
     params: &PagesParams,
     save_answer: &str,
     json_mode: bool,
 ) -> Result<()> {
-    let (text, answer) = match upload::upload(address, file).await {
+    let what = payload.what();
+    let is_text = matches!(payload, Payload::Text(_));
+    let sent = match payload {
+        Payload::File(path) => upload::upload(address, upload::Source::File(&path)).await,
+        Payload::Text(text) => upload::upload(address, upload::Source::Text(text)).await,
+    };
+    let (text, answer) = match sent {
         Ok(answer) => answer,
         Err(failure) => {
             let mut message = failure.message;
             if failure.retry {
                 message.push('\n');
-                message.push_str(&retry_advice(params, save_answer));
+                message.push_str(&retry_advice(params, save_answer, what));
             }
-            message.push_str(
-                "\n\nThe save's answer, with the upload address and the other ways to send the file:\n",
-            );
-            message.push_str(save_answer);
+            if !is_text {
+                message.push_str(
+                    "\n\nThe save's answer, with the upload address and the other ways to send the file:\n",
+                );
+                message.push_str(save_answer);
+            }
             return output::print_error(&message, json_mode);
         }
     };
@@ -426,8 +594,8 @@ fn invalid_params_reason(err: &anyhow::Error) -> Option<&str> {
 /// A `linkly pages` call checked and ready to send.
 pub struct PagesCall {
     params: PagesParams,
-    /// The file a save publishes, under its absolute path.
-    file: Option<PathBuf>,
+    /// What a save sends to the upload address its answer gives.
+    payload: Option<Payload>,
     args: serde_json::Value,
 }
 
@@ -454,12 +622,40 @@ pub fn prepare(
         // UTF-8 already (`local_file`): nothing is lost here.
         params.file_path = Some(file.to_string_lossy().into_owned());
     }
-    let content = match params.content.as_deref().map(read_content).transpose() {
+    let html = params.content_type.as_deref() == Some("html");
+    let content = match params
+        .content
+        .as_deref()
+        .map(|content| read_content(content, html))
+        .transpose()
+    {
         Ok(content) => content,
         Err(e) => return output::print_error(&e.to_string(), json_mode),
     };
+    // A mistake, such as a pipe that got no input: it would leave the Page blank.
+    if content.as_deref().is_some_and(is_blank) {
+        return output::print_error(
+            "--content must not be empty: send the whole text of the Page.",
+            json_mode,
+        );
+    }
+    // HTML text too long for the tool call goes to an upload address instead, as
+    // a .html file would, under the name its link is made from.
+    let (content, payload) = match content {
+        Some(text) if html && text.len() > MAX_CONTENT_BYTES => {
+            params.file_path = Some(text_file_name(params.title.as_deref(), &text));
+            params.content = None;
+            params.content_type = None;
+            (None, Some(Payload::Text(text.into_bytes())))
+        }
+        content => (content, file.map(Payload::File)),
+    };
     let args = arguments(&params, content, json_mode);
-    Ok(PagesCall { params, file, args })
+    Ok(PagesCall {
+        params,
+        payload,
+        args,
+    })
 }
 
 /// Where the account's plans and their limits are.
@@ -515,22 +711,19 @@ fn megabytes(bytes: u64) -> String {
     }
 }
 
-/// Why a file is too large for its upload and what helps, worded as the
-/// gateway's own refusal (a 413 to the PUT) so that an agent reads the same
-/// either way; `None` when it fits, or when the answer gives no limit.
-fn too_large(answer: &str, file: &Path, size: u64) -> Option<String> {
+/// Why a file or text is too large for its upload and what helps, worded as
+/// the gateway's own refusal (a 413 to the PUT) so that an agent reads the
+/// same either way; `None` when it fits, or when the answer gives no limit.
+fn too_large(answer: &str, payload: &Payload, size: u64) -> Option<String> {
     let (limit, pro) = upload_limits(answer)?;
     if size <= limit {
         return None;
     }
-    let ext = file
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or_default()
-        .to_lowercase();
+    let ext = payload.ext();
+    let what = payload.what();
     let over = |limit: u64| {
         format!(
-            "The file is {:.1} MB ({} bytes), over the {} ({} bytes) limit for .{ext} files",
+            "The {what} is {:.1} MB ({} bytes), over the {} ({} bytes) limit for .{ext} files",
             size as f64 / 1_000_000.0,
             with_commas(size),
             megabytes(limit),
@@ -541,22 +734,26 @@ fn too_large(answer: &str, file: &Path, size: u64) -> Option<String> {
     // does, and the largest limit is the one to give.
     let help = match pro {
         Some(pro) if pro > limit && size <= pro => format!(
-            "{} on the Free plan. Pro takes .{ext} files up to {}: upgrade at {PRICING_URL}, or make the file smaller.",
+            "{} on the Free plan. Pro takes .{ext} files up to {}: upgrade at {PRICING_URL}, or make the {what} smaller.",
             over(limit),
             megabytes(pro)
         ),
         _ => format!(
-            "{}, the largest any plan takes. Make the file smaller, or split it into several Pages.",
+            "{}, the largest any plan takes. Make the {what} smaller, or split it into several Pages.",
             over(pro.map_or(limit, |pro| pro.max(limit)))
         ),
     };
     Some(format!(
-        "file_too_large: {help} Nothing was uploaded; sending the same file again fails the same way."
+        "file_too_large: {help} Nothing was uploaded; sending the same {what} again fails the same way."
     ))
 }
 
 pub async fn run(gateway: &PagesGateway, call: PagesCall, json_mode: bool) -> Result<()> {
-    let PagesCall { params, file, args } = call;
+    let PagesCall {
+        params,
+        payload,
+        args,
+    } = call;
     let text = match gateway.call(args, None).await {
         Ok(text) => text,
         Err(e) => return print_call_error(&e, json_mode),
@@ -566,7 +763,7 @@ pub async fn run(gateway: &PagesGateway, call: PagesCall, json_mode: bool) -> Re
         let ask = terminal.then_some(ask_at_terminal as Ask);
         return finish_setup(gateway, &text, ask, json_mode).await;
     }
-    let Some(file) = &file else {
+    let Some(payload) = payload else {
         // Text saved, or another action: the answer as it came.
         // In JSON its `outcome` says what happened, and `status` is the CLI's
         // `success`, as for every command that calls a tool.
@@ -575,16 +772,16 @@ pub async fn run(gateway: &PagesGateway, call: PagesCall, json_mode: bool) -> Re
     };
     match file_save(&params, &text) {
         FileSave::Upload(address) => {
-            // A file over the limit is not sent: the service would refuse it
-            // after the whole upload, and a body past 100 MB is refused before
-            // it reaches the service, without a reason.
-            let size = std::fs::metadata(file).map(|meta| meta.len()).unwrap_or(0);
-            if let Some(refused) = too_large(&text, file, size) {
+            // A file or text over the limit is not sent: the service would refuse
+            // it, and a body past 100 MB is refused before it reaches the service,
+            // without a reason.
+            let size = payload.size();
+            if let Some(refused) = too_large(&text, &payload, size) {
                 // Cancel the upload, so that it stops counting toward the uploads waiting for a file.
                 upload::cancel(address).await;
                 return output::print_error(&refused, json_mode);
             }
-            upload_file(address, file, &params, &text, json_mode).await
+            upload_file(address, payload, &params, &text, json_mode).await
         }
         FileSave::AccessKept => {
             // Nothing will be sent to the upload this save registered: cancel it,
@@ -944,7 +1141,7 @@ in a browser: https://linkly.ai/upload/upl_q7Vn3kPx9-2bZ0aLmR4tY8wE1sD6fG5hJ3kL9
     #[test]
     fn a_file_over_the_free_limit_is_refused_with_what_pro_takes() {
         assert_eq!(
-            too_large(SAVE_ANSWER, Path::new("/Users/me/report.PDF"), 12_373_070).as_deref(),
+            too_large(SAVE_ANSWER, &Payload::File("/Users/me/report.PDF".into()), 12_373_070).as_deref(),
             Some(
                 "file_too_large: The file is 12.4 MB (12,373,070 bytes), over the 8 MB (8,000,000 bytes) limit \
                  for .pdf files on the Free plan. Pro takes .pdf files up to 100 MB: upgrade at \
@@ -958,7 +1155,7 @@ in a browser: https://linkly.ai/upload/upl_q7Vn3kPx9-2bZ0aLmR4tY8wE1sD6fG5hJ3kL9
     fn a_file_over_the_pro_limit_is_refused_as_too_large_for_any_plan() {
         let pro = SAVE_ANSWER.replace("up to 8 MB (Pro: up to 100 MB):", "up to 100 MB:");
         assert_eq!(
-            too_large(&pro, Path::new("/Users/me/q3-growth.html"), 120_000_000).as_deref(),
+            too_large(&pro, &Payload::File("/Users/me/q3-growth.html".into()), 120_000_000).as_deref(),
             Some(
                 "file_too_large: The file is 120.0 MB (120,000,000 bytes), over the 100 MB (100,000,000 bytes) \
                  limit for .html files, the largest any plan takes. Make the file smaller, or split it into \
@@ -970,7 +1167,7 @@ in a browser: https://linkly.ai/upload/upl_q7Vn3kPx9-2bZ0aLmR4tY8wE1sD6fG5hJ3kL9
     #[test]
     fn a_file_over_the_pro_limit_on_free_is_not_told_to_upgrade() {
         assert_eq!(
-            too_large(SAVE_ANSWER, Path::new("/Users/me/report.pdf"), 150_000_000).as_deref(),
+            too_large(SAVE_ANSWER, &Payload::File("/Users/me/report.pdf".into()), 150_000_000).as_deref(),
             Some(
                 "file_too_large: The file is 150.0 MB (150,000,000 bytes), over the 100 MB (100,000,000 bytes) \
                  limit for .pdf files, the largest any plan takes. Make the file smaller, or split it into \
@@ -984,7 +1181,7 @@ in a browser: https://linkly.ai/upload/upl_q7Vn3kPx9-2bZ0aLmR4tY8wE1sD6fG5hJ3kL9
         assert_eq!(
             too_large(
                 SAVE_ANSWER,
-                Path::new("/Users/me/q3-growth.html"),
+                &Payload::File("/Users/me/q3-growth.html".into()),
                 8_000_000
             ),
             None
@@ -1092,7 +1289,7 @@ Upload within 30 minutes, up to 8 MB (Pro: up to 100 MB):
             FileSave::AccessKept
         );
         // Nor does a retry name the Page that line makes up.
-        assert!(!retry_advice(&file_params(None), &into_existing).contains("/other"));
+        assert!(!retry_advice(&file_params(None), &into_existing, "file").contains("/other"));
         // A new Page is still told by its own line, and its file still goes up.
         assert_eq!(
             new_page_link(&into_new),
@@ -1141,12 +1338,12 @@ Upload within 30 minutes, up to 8 MB (Pro: up to 100 MB):
     #[test]
     fn a_retry_of_a_new_page_names_it_by_its_link() {
         assert_eq!(
-            retry_advice(&file_params(None), SAVE_ANSWER),
+            retry_advice(&file_params(None), SAVE_ANSWER, "file"),
             "To send the file again, run the same save again with --url https://alicia.linklyai.page/q3-growth: it starts a new upload of the same Page."
         );
         // The Page exists now: --access would stop the next save from uploading.
         assert_eq!(
-            retry_advice(&file_params(Some("public")), SAVE_ANSWER),
+            retry_advice(&file_params(Some("public")), SAVE_ANSWER, "file"),
             "To send the file again, run the same save again with --url https://alicia.linklyai.page/q3-growth and without --access: it starts a new upload of the same Page."
         );
     }
@@ -1156,12 +1353,12 @@ Upload within 30 minutes, up to 8 MB (Pro: up to 100 MB):
         let mut by_url = file_params(None);
         by_url.url = Some("https://alicia.linklyai.page/q3-growth".into());
         assert_eq!(
-            retry_advice(&by_url, UPDATE_ANSWER),
+            retry_advice(&by_url, UPDATE_ANSWER, "file"),
             "To send the file again, run the same save again: it starts a new upload of the same Page."
         );
         // Found by the same file: the same save finds it again.
         assert_eq!(
-            retry_advice(&file_params(None), UPDATE_ANSWER),
+            retry_advice(&file_params(None), UPDATE_ANSWER, "file"),
             "To send the file again, run the same save again: it starts a new upload of the same Page."
         );
     }
@@ -1239,10 +1436,135 @@ Upload within 30 minutes, up to 8 MB (Pro: up to 100 MB):
 
         let call = prepare(save, &no_conn(), true).expect("prepared");
 
-        assert_eq!(call.file.as_deref(), Some(file.path()));
+        assert_eq!(call.payload, Some(Payload::File(file.path().to_path_buf())));
         assert_eq!(
             call.args,
             serde_json::json!({ "action": "save", "file_path": path })
+        );
+    }
+
+    fn text_params(content_type: &str, text: String) -> PagesParams {
+        PagesParams {
+            content: Some(text),
+            content_type: Some(content_type.into()),
+            ..params("save")
+        }
+    }
+
+    #[test]
+    fn html_text_too_long_for_the_call_is_sent_as_a_file_named_by_its_title() {
+        let mut text = "<html><head><title>Q3 growth</title></head><body>".to_string();
+        text.push_str(&"<p>row</p>".repeat(MAX_CONTENT_BYTES / 10));
+        let mut save = text_params("html", text.clone());
+        save.description = Some("Q3 review".into());
+
+        let call = prepare(save, &no_conn(), true).expect("prepared");
+
+        assert_eq!(call.payload, Some(Payload::Text(text.into_bytes())));
+        // Read the way a file save's answer is: no JSON, no text in the call.
+        assert_eq!(
+            call.args,
+            serde_json::json!({ "action": "save", "file_path": "Q3 growth.html", "description": "Q3 review" })
+        );
+    }
+
+    #[test]
+    fn text_the_call_takes_stays_in_the_call() {
+        let html = "h".repeat(MAX_CONTENT_BYTES);
+        let call = prepare(text_params("html", html.clone()), &no_conn(), false).expect("prepared");
+        assert_eq!(call.payload, None);
+        assert_eq!(call.args["content"], html.as_str());
+        // A Markdown file stops at the same size: the gateway's own refusal says so.
+        let markdown = "m".repeat(MAX_CONTENT_BYTES + 1);
+        let call = prepare(text_params("markdown", markdown), &no_conn(), false).expect("prepared");
+        assert_eq!(call.payload, None);
+        assert_eq!(call.args["content_type"], "markdown");
+    }
+
+    #[test]
+    fn text_with_nothing_in_it_is_refused() {
+        for content_type in ["markdown", "html"] {
+            for text in ["", " \r\n\t", "\u{feff}", "\u{feff}\r\n"] {
+                let save = text_params(content_type, text.to_string());
+                assert!(prepare(save, &no_conn(), true).is_err(), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_sent_as_a_file_is_named_by_the_title_given_first() {
+        let html = "<title>From the page</title>";
+        assert_eq!(text_file_name(Some("Q3 review"), html), "Q3 review.html");
+        assert_eq!(text_file_name(None, html), "From the page.html");
+        assert_eq!(
+            text_file_name(
+                None,
+                "<TITLE lang=\"en\">\n  Q3 &amp; Q4 &lt;draft&gt;\n</Title>"
+            ),
+            "Q3 & Q4 <draft>.html"
+        );
+        // Numeric references too: generated pages often write an apostrophe as one.
+        assert_eq!(
+            text_file_name(
+                None,
+                "<title>Bob&#x27;s &#23395;&#24230; R&D &copy; &#39;26</title>"
+            ),
+            "Bob's 季度 R&D &copy; '26.html"
+        );
+        assert_eq!(text_file_name(None, "<p>No title</p>"), "Untitled.html");
+        assert_eq!(text_file_name(Some(" \n "), html), "Untitled.html");
+    }
+
+    #[test]
+    fn the_name_of_text_sent_as_a_file_is_a_bare_name_on_one_line() {
+        assert_eq!(
+            text_file_name(Some("Q3/Q4 \\ growth\r\nPUT https://example.com"), ""),
+            "Q3 Q4 growth PUT https: example.com.html"
+        );
+        let long = text_file_name(Some(&"季度".repeat(120)), "");
+        assert_eq!(long, format!("{}.html", "季度".repeat(100)));
+    }
+
+    #[test]
+    fn a_title_that_ends_late_is_not_read_to_its_end() {
+        let html = format!("<title>{}</title>", "a ".repeat(1_000_000));
+        assert_eq!(
+            html_title(&html).map(|title| title.len()),
+            Some(TITLE_READ_MAX_CHARS)
+        );
+        assert_eq!(
+            text_file_name(None, &html),
+            format!("{}a.html", "a ".repeat(99))
+        );
+    }
+
+    #[test]
+    fn text_past_the_limit_is_too_large_also_when_the_limit_cuts_a_character() {
+        let read = |input: &[u8]| read_text(input, 4, "too large").map_err(|e| e.to_string());
+        assert_eq!(read(b"abcd"), Ok("abcd".to_string()));
+        assert_eq!(read("a界".as_bytes()), Ok("a界".to_string()));
+        assert_eq!(read(b"abcde"), Err("too large".to_string()));
+        assert_eq!(read("abcd界".as_bytes()), Err("too large".to_string()));
+        assert_eq!(
+            read(b"ab\xff"),
+            Err("stream did not contain valid UTF-8".to_string())
+        );
+    }
+
+    #[test]
+    fn text_over_the_free_limit_is_refused_as_text() {
+        assert_eq!(
+            too_large(SAVE_ANSWER, &Payload::Text(Vec::new()), 20_000_000).as_deref(),
+            Some(
+                "file_too_large: The text is 20.0 MB (20,000,000 bytes), over the 8 MB (8,000,000 bytes) limit \
+                 for .html files on the Free plan. Pro takes .html files up to 100 MB: upgrade at \
+                 https://linkly.ai/pricing, or make the text smaller. Nothing was uploaded; sending the same text \
+                 again fails the same way."
+            )
+        );
+        assert_eq!(
+            retry_advice(&params("save"), SAVE_ANSWER, "text"),
+            "To send the text again, run the same save again with --url https://alicia.linklyai.page/q3-growth: it starts a new upload of the same Page."
         );
     }
 

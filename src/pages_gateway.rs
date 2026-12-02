@@ -58,8 +58,14 @@ impl PagesGateway {
     /// Call `pages` and return its text. `caller` names the application a
     /// bridge works for; `--client` goes before it.
     pub async fn call(&self, args: Value, caller: Option<&str>) -> Result<String> {
+        // Only the path of a file on this computer is matched to a Page. Text
+        // sent as a file goes by a bare name, which no computer has.
         let device_id = match args.get("file_path") {
-            Some(Value::String(_)) if !self.remote => crate::device_id::for_pages(),
+            Some(Value::String(path))
+                if !self.remote && (path.contains('/') || path.contains('\\')) =>
+            {
+                crate::device_id::for_pages()
+            }
             _ => None,
         };
         let client = self.client.as_deref().or(caller).unwrap_or(DEFAULT_CLIENT);
@@ -289,6 +295,31 @@ pub(crate) mod tests {
                 assert!(!seen[0].0.contains("\r\nx-device-id"));
                 assert!(!seen[1].0.contains("device-id"));
                 assert!(!seen[1].0.contains("x-linkly-connection"));
+            });
+        });
+    }
+
+    /// Text sent as a file goes by a bare name: no file on this computer, so
+    /// nothing to match and no device to name.
+    #[test]
+    fn text_sent_as_a_file_names_no_computer() {
+        crate::test_helpers::with_temp_home("pages_device_headers_text", |_| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            runtime.block_on(async {
+                let (url, requests) = fake_gateway(vec![text_answer("ok")]).await;
+                PagesGateway::at(url, false, None)
+                    .call(
+                        json!({"action": "save", "file_path": "Q3 growth.html"}),
+                        None,
+                    )
+                    .await
+                    .expect("an answer");
+                let seen = requests.lock().unwrap();
+                assert!(seen[0].0.contains("x-linkly-connection: local"));
+                assert!(!seen[0].0.contains("device-id"));
             });
         });
     }
