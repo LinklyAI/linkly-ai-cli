@@ -14,9 +14,9 @@ Connections (commands that read or write documents):
               the tunnel (Pro, Desktop online) plus linked cloud:// libraries
               (any plan, Desktop may be offline). Sign in: `linkly auth login`
               (agents: see `linkly auth login --help`)
-              With several computers online, each command looks on one: choose
-              it with --device <id>, list them with `linkly devices list`. Ids
-              then name their computer (local://<device>/42) and work only
+              With several computers online, each command looks on one: pass
+              --device <id> to choose, run `linkly devices list` to see them.
+              Ids then name their computer (local://<device>/42) and work only
               with --remote
   `linkly doctor` checks all of them; notes always live on the Desktop machine.
   `linkly pages` needs none of them: it goes to Linkly AI with the CLI's own sign-in.
@@ -92,7 +92,7 @@ pub struct ConnectionArgs {
 /// Which of the user's computers a command uses, for the commands that look on one.
 #[derive(Args, Clone, Debug)]
 pub struct DeviceArgs {
-    /// Computer to use with --remote (see `linkly devices list`). Omit for the default one
+    /// Id of the computer to use with --remote, from `linkly devices list`. Omit for the default one
     // `conflicts_with_all` as well: --lan and --remote exclude each other, and
     // clap drops a requirement that conflicts with an argument that is there.
     #[arg(

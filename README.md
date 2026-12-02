@@ -435,8 +435,8 @@ linkly auth set-key lkai_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 
 ### Several computers
 
-With several computers online on your account, each `--remote` command looks on one of them.
-Choose it with `--device`; without it, the gateway uses the default one:
+With several computers online on your account, each `--remote` command looks on one of them:
+the one you pass with `--device`, or the default one.
 
 ```bash
 linkly devices list                                          # which computers there are
@@ -444,10 +444,10 @@ linkly search "budget report" --remote                       # the default one
 linkly search "budget report" --remote --device win-3c4d5e6f
 ```
 
-If it is not on one computer, search the others too. Ids in the results name their computer
-(`local://win-3c4d5e6f/42`), so reading them needs no `--device`, and one `read` or `grep` can
-take ids from several computers. They work only with `--remote`. Paths, note ids and plain
-library names do not name their computer: pass `--device` with those.
+To look everywhere, run the search once for each computer that is online. Ids in the results
+name their computer (`local://win-3c4d5e6f/42`), so reading them needs no `--device`, and one
+`read` or `grep` can take ids from several computers. They work only with `--remote`. Paths,
+note ids and plain library names do not name their computer: pass `--device` with those.
 
 ### LAN mode setup
 

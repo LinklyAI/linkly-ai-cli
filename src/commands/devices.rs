@@ -26,8 +26,9 @@ use crate::connection::ConnectionInfo;
 use crate::output;
 
 /// Printed below the list when there are several to look on.
-const SEARCH_EACH: &str = "\
-Each command looks on one computer. If it is not there, search the others too:
+const SEARCH_ANOTHER: &str = "\
+Each remote command looks on one computer, the default one unless you pass --device.
+To search another:
   linkly search \"<query>\" --remote --device <id>";
 
 pub async fn list(client: &McpClient, conn: &ConnectionInfo, json_mode: bool) -> Result<()> {
@@ -41,7 +42,7 @@ pub async fn list(client: &McpClient, conn: &ConnectionInfo, json_mode: bool) ->
     let computers = local_part(&answer);
     output::print_result(computers, json_mode);
     if !json_mode && online(computers).len() > 1 {
-        println!("\n{SEARCH_EACH}");
+        println!("\n{SEARCH_ANOTHER}");
     }
     Ok(())
 }
@@ -107,7 +108,7 @@ last line (3 docs, 1 folders)
 
 ### Windows 3c4d (device=\"win-3c4d5e6f\")
 
-Not used yet.
+Not used since it connected.
 
 No libraries found. Use the Settings → Libraries page to create one.
 

@@ -246,7 +246,7 @@ fn upstream_http_status(err: &anyhow::Error) -> Option<u16> {
 
 /// `device`, on the tools that look on one of the user's computers: verbatim with the gateway
 /// (tools-registry.ts DEVICE_FIELD). Advertised on the remote bridge only, see `build_router`.
-const DEVICE_DESCRIPTION: &str = "Which of the user's computers to use, e.g. \"mac-1a2b3c4d\" (list_libraries shows them). Omit to use the default device; ids like local://mac-1a2b3c4d/123 already name their device. Paths, note ids and plain library names from a result belong to the device that returned it. Sending `null` is the same as omitting.";
+const DEVICE_DESCRIPTION: &str = "Which of the user's computers to use, e.g. \"mac-1a2b3c4d\" (list_libraries shows them). Omit it for the default one, for a cloud library, and with ids like local://mac-1a2b3c4d/123, which name their device. Paths, note ids and plain library names from a result belong to the device that returned it. Sending `null` is the same as omitting.";
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1369,7 +1369,7 @@ pub(crate) const REMOTE_INSTRUCTIONS: &str = "Linkly AI — full-text search, do
                  Notes are a separate surface from indexed documents: 'list' (scope=\"notes\") enumerates the user's markdown card notes and 'note_save' creates or edits one. 'note_save' and 'library_link' are the only tools here that write. Tags live inline in the note body as #tokens (the single source of truth); note_save's `tags` parameter can only add tags — to remove one, delete its #token from the content. Write \\# for a literal # that is not a tag.\n\
                  \n\
                  Decision guide:\n\
-                 - The user may have several computers online. One call reaches one computer: pass `device`, or an id that names it; without either, local calls go to the default device that 'list_libraries' shows. Nothing found there → search the user's other computers before you say it was not found.\n\
+                 - The user may have several computers online. One call reaches one computer: pass `device`, or an id that names it; without either, local calls go to the default device that 'list_libraries' shows. If the user did not name a computer and the default one has nothing, search the other online computers before you say it was not found, and tell the user which computer a result is on.\n\
                  - Always search first. Never fabricate document IDs.\n\
                  - Use 'library' parameter to restrict search to a specific knowledge library\n\
                  - Know the exact wording (names, dates, terms) → 'grep', in the document's language; more precise than 'search' or read-and-scan\n\

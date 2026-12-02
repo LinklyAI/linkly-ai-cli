@@ -771,7 +771,7 @@ fn computers_check(online: &[OnlineComputer], latency: u64) -> Check {
         (1, 1) => "Answered a request through the tunnel".to_string(),
         (1, _) => "The gateway got no answer through the tunnel".to_string(),
         (total, 0) => {
-            format!("{total} computers online, none answered through the tunnel")
+            format!("{total} computers online, none answered")
         }
         (total, _) => {
             let silent: Vec<&str> = online
@@ -784,7 +784,7 @@ fn computers_check(online: &[OnlineComputer], latency: u64) -> Check {
             } else {
                 format!("; no answer from {}", silent.join(", "))
             };
-            format!("{total} computers online, {answered} answered through the tunnel{but}. See `linkly devices list`")
+            format!("{total} computers online, {answered} answered{but}. See `linkly devices list`")
         }
     };
     Check {
@@ -987,7 +987,7 @@ mod tests {
         );
     }
 
-    const COMPUTERS: &str = "## Local devices (3 online, Pro plan allows 3)\n\nLocal libraries live on the user's computers.\n\n### Studio (device=\"mac-1a2b3c4d\", default)\n\n- local://mac-1a2b3c4d/notes\n\n### Windows 3c4d (device=\"win-3c4d5e6f\")\n\nNot used yet.\n\n### Mac 5e6f (device=\"mac-5e6f7a8b\")\n\nDid not answer, so its libraries are not listed.\n\n## Cloud libraries\n\nNone";
+    const COMPUTERS: &str = "## Local devices (3 online, Pro plan allows 3)\n\nLocal libraries live on the user's computers.\n\n### Studio (device=\"mac-1a2b3c4d\", default)\n\n- local://mac-1a2b3c4d/notes\n\n### Windows 3c4d (device=\"win-3c4d5e6f\")\n\nNot used since it connected.\n\n### Mac 5e6f (device=\"mac-5e6f7a8b\")\n\nDid not answer, so its libraries are not listed.\n\n## Cloud libraries\n\nNone";
 
     #[test]
     fn the_desktop_check_counts_the_computers_that_answered() {
@@ -997,34 +997,32 @@ mod tests {
         assert_eq!(some.name, "Desktop");
         assert_eq!(
             some.detail,
-            "3 computers online, 2 answered through the tunnel; no answer from Mac 5e6f. See `linkly devices list`"
+            "3 computers online, 2 answered; no answer from Mac 5e6f. See `linkly devices list`"
         );
         assert!(some.advice.is_none());
 
-        let all = check(&COMPUTERS.replace("Did not answer, so", "Not used yet, and"));
+        let all =
+            check(&COMPUTERS.replace("Did not answer, so", "Not used since it connected, and"));
         assert_eq!(
             (all.ok, all.detail.as_str()),
             (
                 true,
-                "3 computers online, 3 answered through the tunnel. See `linkly devices list`"
+                "3 computers online, 3 answered. See `linkly devices list`"
             )
         );
 
         let none = check(
             &COMPUTERS
                 .replace("- local://mac-1a2b3c4d/notes", "Did not answer, so")
-                .replace("Not used yet.", "Did not answer, so"),
+                .replace("Not used since it connected.", "Did not answer, so"),
         );
         assert_eq!(
             (none.ok, none.detail.as_str()),
-            (
-                false,
-                "3 computers online, none answered through the tunnel"
-            )
+            (false, "3 computers online, none answered")
         );
         assert!(none.advice.is_some());
 
-        let one = check("## Local devices (1 online, Pro plan allows 3)\n\n### Studio (device=\"mac-1a2b3c4d\", default)\n\nNot used yet.");
+        let one = check("## Local devices (1 online, Pro plan allows 3)\n\n### Studio (device=\"mac-1a2b3c4d\", default)\n\nNot used since it connected.");
         assert_eq!(
             (one.ok, one.detail.as_str()),
             (true, "Answered a request through the tunnel")
