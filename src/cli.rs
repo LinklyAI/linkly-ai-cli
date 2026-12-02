@@ -547,7 +547,7 @@ pub enum PagesAction {
         #[arg(long, value_hint = clap::ValueHint::FilePath)]
         file_path: Option<String>,
 
-        /// The Markdown or HTML text itself instead of a file; '-' reads it from stdin. Needs --content-type
+        /// The Markdown or HTML text itself instead of a file; '-' reads it from stdin. Needs --content-type. HTML over 16 MiB is uploaded as a .html file would be, its link made from --title or its own <title>; Markdown stops at 16 MiB
         #[arg(long)]
         content: Option<String>,
 

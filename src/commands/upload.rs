@@ -1,8 +1,10 @@
-//! How `linkly pages save --file-path` sends the file: its raw bytes, to the
-//! Linkly AI Pages upload address the save's answer gives (pages.rs).
+//! How `linkly pages save` sends what a save registered: the raw bytes of the
+//! file (`--file-path`), or of HTML text too long for the tool call
+//! (`--content`), to the Linkly AI Pages upload address the save's answer
+//! gives (pages.rs).
 //!
 //! It talks to the upload endpoint directly, not to the Desktop or the MCP
-//! gateway, and streams the file — it never holds a 100 MB file in memory.
+//! gateway, and streams a file — it never holds a 100 MB file in memory.
 //!
 //! The address must be a Linkly AI one: an answer an injected document steered
 //! could otherwise send a local file anywhere.
@@ -34,6 +36,14 @@ pub(crate) fn is_upload_address(address: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// What an upload sends.
+pub(crate) enum Source<'a> {
+    /// A file on this machine, streamed from disk.
+    File(&'a Path),
+    /// Text the command already holds.
+    Text(Vec<u8>),
+}
+
 /// Why an upload did not finish.
 #[derive(Debug)]
 pub(crate) struct UploadFailure {
@@ -59,14 +69,14 @@ const RETRYABLE_ERRORS: &[&str] = &[
     "expired",
 ];
 
-/// Send `file` to `address` and read the endpoint's answer: the answer as it
+/// Send `source` to `address` and read the endpoint's answer: the answer as it
 /// came, parsed too, or what went wrong. How to try again is the caller's to
 /// say.
 pub(crate) async fn upload(
     address: &str,
-    file: &Path,
+    source: Source<'_>,
 ) -> Result<(String, serde_json::Value), UploadFailure> {
-    let (status, text) = send(address, file).await?;
+    let (status, text) = send(address, source).await?;
     let answer: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
         let message = answer
@@ -142,28 +152,39 @@ fn is_upload_answer(answer: &serde_json::Value) -> bool {
         .is_some()
 }
 
-/// PUT `file` to `address`: the endpoint's status and its whole answer, or
+/// PUT `source` to `address`: the endpoint's status and its whole answer, or
 /// what to tell the user when there is none.
-async fn send(address: &str, file: &Path) -> Result<(reqwest::StatusCode, String), UploadFailure> {
-    let size = match tokio::fs::metadata(file).await {
-        Ok(meta) if meta.is_file() => meta.len(),
-        Ok(_) => {
-            return Err(UploadFailure::new(
-                format!("{} is not a file", file.display()),
-                false,
-            ))
+async fn send(
+    address: &str,
+    source: Source<'_>,
+) -> Result<(reqwest::StatusCode, String), UploadFailure> {
+    let (size, body) = match source {
+        Source::File(file) => {
+            let size = match tokio::fs::metadata(file).await {
+                Ok(meta) if meta.is_file() => meta.len(),
+                Ok(_) => {
+                    return Err(UploadFailure::new(
+                        format!("{} is not a file", file.display()),
+                        false,
+                    ))
+                }
+                Err(e) => {
+                    return Err(UploadFailure::new(
+                        format!("Cannot read {}: {e}", file.display()),
+                        false,
+                    ))
+                }
+            };
+            let handle = tokio::fs::File::open(file).await.map_err(|e| {
+                UploadFailure::new(format!("Cannot read {}: {e}", file.display()), false)
+            })?;
+            (size, reqwest::Body::from(handle))
         }
-        Err(e) => {
-            return Err(UploadFailure::new(
-                format!("Cannot read {}: {e}", file.display()),
-                false,
-            ))
-        }
+        Source::Text(text) => (text.len() as u64, reqwest::Body::from(text)),
     };
-    let handle = tokio::fs::File::open(file)
-        .await
-        .map_err(|e| UploadFailure::new(format!("Cannot read {}: {e}", file.display()), false))?;
     let client = http::client_builder()
+        // The address was checked; a redirect would send the text to another one.
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(UPLOAD_TIMEOUT)
         .build()
@@ -172,7 +193,7 @@ async fn send(address: &str, file: &Path) -> Result<(reqwest::StatusCode, String
         .put(address)
         .header(reqwest::header::CONTENT_LENGTH, size)
         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-        .body(reqwest::Body::from(handle))
+        .body(body)
         .send()
         .await
         .map_err(|e| UploadFailure::new(format!("Upload failed: {}.", e.without_url()), true))?;
@@ -261,7 +282,7 @@ mod tests {
     }
 
     /// Reads one request off `socket`: head, then the body up to Content-Length.
-    async fn read_request(socket: &mut tokio::net::TcpStream) {
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
         use tokio::io::AsyncReadExt;
         let mut request = Vec::new();
         let mut buf = vec![0u8; 64 * 1024];
@@ -287,6 +308,24 @@ mod tests {
             }
             request.extend_from_slice(&buf[..n]);
         }
+        request
+    }
+
+    /// A server that takes one upload, writes `response` back, and hands over
+    /// the whole request it got.
+    async fn record_upload(
+        response: &'static [u8],
+    ) -> (String, tokio::sync::oneshot::Receiver<Vec<u8>>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (seen, request) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = seen.send(read_request(&mut socket).await);
+            socket.write_all(response).await.unwrap();
+        });
+        (format!("http://{addr}/v1/uploads/upl_test"), request)
     }
 
     /// A server that takes one upload and writes `response` back.
@@ -333,7 +372,7 @@ mod tests {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 64\r\nconnection: close\r\n\r\n{\"status\":").await;
 
-        let error = send(&url, file.path()).await.unwrap_err();
+        let error = send(&url, Source::File(file.path())).await.unwrap_err();
 
         assert!(
             error.message.starts_with("The upload's answer was cut off"),
@@ -350,10 +389,51 @@ mod tests {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 29\r\nconnection: close\r\n\r\n{\"status\":\"awaiting_publish\"}").await;
 
-        let (status, text) = send(&url, file.path()).await.expect("answered");
+        let (status, text) = send(&url, Source::File(file.path()))
+            .await
+            .expect("answered");
 
         assert_eq!(status, reqwest::StatusCode::OK);
         assert_eq!(text, r#"{"status":"awaiting_publish"}"#);
+    }
+
+    #[tokio::test]
+    async fn text_is_put_as_the_raw_body_with_its_length() {
+        let (url, request) = record_upload(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 22\r\nconnection: close\r\n\r\n{\"status\":\"published\"}").await;
+
+        let (_, answer) = upload(
+            &url,
+            Source::Text("<p>日本語 pages</p>".as_bytes().to_vec()),
+        )
+        .await
+        .expect("uploaded");
+
+        assert_eq!(answer["status"], "published");
+        let request = request.await.unwrap();
+        let end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+        assert!(head.starts_with("put /v1/uploads/upl_test "), "{head}");
+        assert!(head.contains("content-length: 22"), "{head}");
+        assert!(
+            head.contains("content-type: application/octet-stream"),
+            "{head}"
+        );
+        assert_eq!(&request[end + 4..], "<p>日本語 pages</p>".as_bytes());
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_a_failure_and_nothing_is_sent_on() {
+        let (elsewhere, mut request) = record_upload(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 22\r\nconnection: close\r\n\r\n{\"status\":\"published\"}").await;
+        let redirect = format!("HTTP/1.1 307 Temporary Redirect\r\nlocation: {elsewhere}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        let url = answer_once(Box::leak(redirect.into_bytes().into_boxed_slice())).await;
+
+        let error = upload(&url, Source::Text(b"<p>private</p>".to_vec()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.message, "upload_failed: HTTP 307 Temporary Redirect");
+        assert!(!error.retry);
+        assert!(request.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -361,7 +441,7 @@ mod tests {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 413 Payload Too Large\r\ncontent-type: application/json\r\ncontent-length: 60\r\nconnection: close\r\n\r\n{\"error\":\"file_too_large\",\"message\":\"Over the 10 MB limit.\"}").await;
 
-        let error = upload(&url, file.path()).await.unwrap_err();
+        let error = upload(&url, Source::File(file.path())).await.unwrap_err();
 
         assert_eq!(error.message, "file_too_large: Over the 10 MB limit.");
         // The same file is refused again: no retry is offered.
@@ -373,7 +453,7 @@ mod tests {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: 102\r\nconnection: close\r\n\r\n{\"error\":\"temporarily_unavailable\",\"message\":\"The upload could not be processed. Retry the same PUT.\"}").await;
 
-        let error = upload(&url, file.path()).await.unwrap_err();
+        let error = upload(&url, Source::File(file.path())).await.unwrap_err();
 
         assert!(error.message.starts_with("temporarily_unavailable: "));
         assert!(error.retry);
@@ -384,7 +464,7 @@ mod tests {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 502 Bad Gateway\r\ncontent-type: text/plain\r\ncontent-length: 11\r\nconnection: close\r\n\r\nbad gateway").await;
 
-        let error = upload(&url, file.path()).await.unwrap_err();
+        let error = upload(&url, Source::File(file.path())).await.unwrap_err();
 
         assert_eq!(error.message, "upload_failed: HTTP 502 Bad Gateway");
         assert!(error.retry);
@@ -430,7 +510,9 @@ mod tests {
         let file = temp_file(b"hello pages");
         let url = answer_once(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 40\r\nconnection: close\r\n\r\n{\"status\":\"published\",\"access\":\"public\"}").await;
 
-        let (text, answer) = upload(&url, file.path()).await.expect("answered");
+        let (text, answer) = upload(&url, Source::File(file.path()))
+            .await
+            .expect("answered");
 
         assert_eq!(text, r#"{"status":"published","access":"public"}"#);
         assert_eq!(answer["access"], "public");
