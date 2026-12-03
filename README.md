@@ -7,7 +7,7 @@ Search and read the documents on your computer from the terminal, or give an AI 
 
 ## What is it?
 
-[Linkly AI](https://linkly.ai) is a desktop app for macOS, Windows and Linux that indexes the folders you choose: PDF, Word, PowerPoint, Excel, CSV, EPUB, RTF, Markdown, text, HTML, email (.eml, and .mbox imported as one Markdown file per message), images (OCR), audio and video (speech transcription). The index stays on your computer, and every local feature is free without an account.
+[Linkly AI](https://linkly.ai) is a desktop app for macOS, Windows and Linux that indexes the folders you choose: PDF, Word, PowerPoint, Excel, CSV, EPUB, RTF, Markdown, text, HTML, email (.eml, and .mbox imported as one Markdown file per message; needs a desktop version with email support), images (OCR), audio and video (speech transcription). The index stays on your computer, and every local feature is free without an account.
 
 `linkly` is its command line. It talks to the running desktop app, so there is nothing to index twice.
 
