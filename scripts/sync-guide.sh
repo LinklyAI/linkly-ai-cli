@@ -6,16 +6,27 @@
 # upstream cannot. The tests replay the release's guide-cases.json, so every
 # file must come from the same release.
 #
-# Usage: scripts/sync-guide.sh <version>     e.g. scripts/sync-guide.sh 1.0.0
+# scripts/release.sh runs it before every release, so a release always carries
+# the newest guide.
+#
+# Usage: scripts/sync-guide.sh [version]     default: the newest guide release
 
 set -euo pipefail
 
-VERSION="${1:?Usage: $0 <version>}"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+REPO=LinklyAI/linkly-ai-skills
+
+VERSION="${1:-}"
+if [[ -z "$VERSION" ]]; then
+  VERSION=$(gh release list -R "$REPO" --limit 100 --json tagName --jq '.[].tagName' \
+    | grep -E '^guide-v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^guide-v//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
+  [[ -n "$VERSION" ]] || { echo "No guide release found in $REPO" >&2; exit 1; }
+fi
+
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-gh release download "guide-v$VERSION" -R LinklyAI/linkly-ai-skills \
+gh release download "guide-v$VERSION" -R "$REPO" \
   -p guide-cli.json -p guide-desktop.json -p guide-gateway.json -p guide-cases.json -D "$TMP"
 
 for audience in cli desktop gateway; do
@@ -24,4 +35,8 @@ for audience in cli desktop gateway; do
 done
 
 cp "$TMP"/guide-*.json "$ROOT_DIR/guide/"
-echo "Guide $VERSION synced. Run: cargo test guide"
+if git -C "$ROOT_DIR" diff --quiet -- guide/; then
+  echo "Guide $VERSION: already bundled."
+else
+  echo "Guide $VERSION synced. Run: cargo test guide"
+fi
