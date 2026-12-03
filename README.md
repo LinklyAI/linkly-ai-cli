@@ -223,7 +223,7 @@ linkly note-save --mode edit --note-id <uuid> --base-version <hash> --content "N
 | ----------------------- | ---------------------------------------------------------------------------- |
 | `--mode <m>`            | `create` or `edit` (edit requires `--note-id` and `--base-version` together) |
 | `--content <text>`      | Markdown body without YAML front matter; `-` reads it from stdin             |
-| `--note-id <uuid>`      | Which note to edit (from `linkly list --scope notes`)                        |
+| `--note-id <id>`        | Which note to edit (from `linkly list --scope notes`)                        |
 | `--base-version <hash>` | The version you read (compare-and-swap; from the same `list`)                |
 | `--tags <list>`         | Note tags (see the caution below before using this on edit)                  |
 | `--app-name <name>`     | Hosting application's display name, shown as the note's source badge         |
@@ -305,6 +305,9 @@ List all available knowledge libraries (useful with `search --library`):
 linkly list-libraries
 linkly list-libraries --remote
 ```
+
+With `--remote` it also shows which of your computers are online, see
+[Several computers](#several-computers).
 
 ### Read the Guide
 
@@ -415,6 +418,23 @@ Prefer to paste a key? Create one in the dashboard and save it instead:
 ```bash
 linkly auth set-key lkai_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
+
+### Several computers
+
+With several computers online on your account, each `--remote` command looks on one of them:
+the default one, or the one that `--library` names. `list-libraries` shows what to pass:
+
+```bash
+linkly list-libraries --remote                                             # your computers and their libraries
+linkly search "budget report" --remote                                     # the default one
+linkly search "budget report" --remote --library local://win-3c4d5e6f/all  # everything on another one
+linkly list --scope notes --remote --library local://win-3c4d5e6f/all      # its notes
+```
+
+Ids in the results name their computer (`local://win-3c4d5e6f/42`), so `read`, `grep`,
+`outline` and `note-save --mode edit` need nothing else. They work only with `--remote`.
+A new note goes to the default computer, which you choose in the
+[dashboard](https://linkly.ai/dashboard).
 
 ### LAN mode setup
 
