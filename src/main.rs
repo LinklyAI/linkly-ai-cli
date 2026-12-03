@@ -6,11 +6,13 @@ mod connection;
 mod constants;
 mod device_id;
 mod doc_ids;
+mod guide;
 mod http;
 mod manifest;
 mod outcome;
 mod output;
 mod pages_gateway;
+mod pages_images;
 mod skills;
 #[cfg(test)]
 mod test_helpers;
@@ -227,6 +229,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             .map(found),
         Command::Completions { shell } => commands::completions::run(shell).map(found),
         Command::SelfUpdate => commands::self_update::run().await.map(found),
+        Command::Guide { id, search } => commands::guide::run(id, search, json_mode),
         Command::Skills { action } => match action {
             cli::SkillsAction::Status => commands::skills::status(json_mode).await,
             cli::SkillsAction::Install => commands::skills::install().await,

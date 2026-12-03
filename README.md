@@ -306,6 +306,16 @@ linkly list-libraries
 linkly list-libraries --remote
 ```
 
+### Read the Guide
+
+How to use Linkly AI from an agent: the workflow, search tips, every command, and fixes for errors. It is built into the binary, so it matches this version and works offline. `linkly mcp` offers the same guide as the `guide` tool.
+
+```bash
+linkly guide                          # overview and contents
+linkly guide --search "time filter"   # sections matching these words
+linkly guide workflow                 # one section, by its id
+```
+
 ### Self-Update
 
 ```bash

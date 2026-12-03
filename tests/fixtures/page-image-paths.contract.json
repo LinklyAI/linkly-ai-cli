@@ -1,0 +1,575 @@
+{
+  "about": [
+    "Image references of Markdown and HTML documents, and the path each makes: the Linkly AI Pages visitor site and the clients that upload images must agree.",
+    "The same file is kept by every project that applies these rules; change them together.",
+    "expect: one result per image reference, in document order: {\"path\": …}, or not_counted, outside, unsupported.",
+    "markdown: the images the visitor site renders; client: what the clients' Markdown parser makes, where it differs.",
+    "html: refs are the attribute values an HTML5 parser gives, srcset split into its addresses; expect includes the browser's own URL resolution."
+  ],
+  "cases": [
+    {
+      "name": "a clipping: encoded Chinese, spaces and brackets",
+      "type": "markdown",
+      "doc": "![截图 (1)](assets/%E6%88%AA%E5%9B%BE%20(1).png)",
+      "expect": [
+        {
+          "path": "assets/截图 (1).png"
+        }
+      ]
+    },
+    {
+      "name": "raw Chinese and a space in angle brackets",
+      "type": "markdown",
+      "doc": "![](<图片/a b.png>)",
+      "expect": [
+        {
+          "path": "图片/a b.png"
+        }
+      ]
+    },
+    {
+      "name": "spaces kept inside angle brackets",
+      "type": "markdown",
+      "doc": "![](< a.png >)",
+      "expect": [
+        {
+          "path": " a.png "
+        }
+      ]
+    },
+    {
+      "name": "reference style",
+      "type": "markdown",
+      "doc": "![logo][l]\n\n[l]: img/logo.png",
+      "expect": [
+        {
+          "path": "img/logo.png"
+        }
+      ]
+    },
+    {
+      "name": "query and fragment",
+      "type": "markdown",
+      "doc": "![](a.png?v=1) ![](b.png#part)",
+      "expect": [
+        {
+          "path": "a.png"
+        },
+        {
+          "path": "b.png"
+        }
+      ]
+    },
+    {
+      "name": "backslash separator",
+      "type": "markdown",
+      "doc": "![](img\\a.png)",
+      "expect": [
+        {
+          "path": "img/a.png"
+        }
+      ]
+    },
+    {
+      "name": "dot segments inside and outside the folder",
+      "type": "markdown",
+      "doc": "![](a/../b.png) ![](./c.png) ![](../d.png)",
+      "expect": [
+        {
+          "path": "b.png"
+        },
+        {
+          "path": "c.png"
+        },
+        "outside"
+      ]
+    },
+    {
+      "name": "an empty part before ..",
+      "type": "markdown",
+      "doc": "![](a//../b.png)",
+      "expect": [
+        {
+          "path": "b.png"
+        }
+      ]
+    },
+    {
+      "name": "encoded slash and dots",
+      "type": "markdown",
+      "doc": "![](a%2Fb/../c.png) ![](a/%2e%2e/b.png) ![](a%2Fb.png)",
+      "expect": [
+        {
+          "path": "a/c.png"
+        },
+        {
+          "path": "b.png"
+        },
+        {
+          "path": "a/b.png"
+        }
+      ]
+    },
+    {
+      "name": "an encoded percent and a bare percent",
+      "type": "markdown",
+      "doc": "![](100%25.png) ![](100%.png)",
+      "expect": [
+        {
+          "path": "100%.png"
+        },
+        {
+          "path": "100%.png"
+        }
+      ]
+    },
+    {
+      "name": "bytes that are not UTF-8",
+      "type": "markdown",
+      "doc": "![](%FF.png)",
+      "expect": [
+        "unsupported"
+      ]
+    },
+    {
+      "name": "surrounding whitespace and a control character",
+      "type": "markdown",
+      "doc": "![](  a.png  ) ![](<a%01.png>)",
+      "expect": [
+        {
+          "path": "a.png"
+        },
+        "unsupported"
+      ]
+    },
+    {
+      "name": "an image inside an image's description",
+      "type": "markdown",
+      "doc": "![![x](secret.png)](public.png)",
+      "expect": [
+        {
+          "path": "public.png"
+        }
+      ]
+    },
+    {
+      "name": "images in a table and in link text",
+      "type": "markdown",
+      "doc": "| a |\n| - |\n| ![](cell.png) |\n\n[![](in-link.png)](https://example.com)",
+      "expect": [
+        {
+          "path": "cell.png"
+        },
+        {
+          "path": "in-link.png"
+        }
+      ]
+    },
+    {
+      "name": "code and raw HTML show no image",
+      "type": "markdown",
+      "doc": "`![](code.png)`\n\n```\n![](fenced.png)\n```\n\n<img src=\"raw.png\">",
+      "expect": []
+    },
+    {
+      "name": "a footnote referenced from the body",
+      "type": "markdown",
+      "doc": "x[^1]\n\n[^1]: see ![](fn.png)",
+      "expect": [
+        {
+          "path": "fn.png"
+        }
+      ],
+      "client": [
+        "unsupported"
+      ]
+    },
+    {
+      "name": "a footnote nothing references",
+      "type": "markdown",
+      "doc": "Public report.\n\n[^unused]: ![](unused.png)",
+      "expect": [],
+      "client": [
+        "unsupported"
+      ]
+    },
+    {
+      "name": "a footnote only an unused footnote references",
+      "type": "markdown",
+      "doc": "Public report.\n\n[^unused]: see [^private]\n\n[^private]: ![](secret.png)",
+      "expect": [],
+      "client": [
+        "unsupported"
+      ]
+    },
+    {
+      "name": "a chain of footnotes from the body",
+      "type": "markdown",
+      "doc": "x[^a]\n\n[^a]: see [^b]\n\n[^b]: ![](deep.png)",
+      "expect": [
+        {
+          "path": "deep.png"
+        }
+      ],
+      "client": [
+        "unsupported"
+      ]
+    },
+    {
+      "name": "footnotes referencing each other",
+      "type": "markdown",
+      "doc": "x[^a]\n\n[^a]: loop [^b]\n\n[^b]: back [^a] ![](loop.png)",
+      "expect": [
+        {
+          "path": "loop.png"
+        }
+      ],
+      "client": [
+        "unsupported"
+      ]
+    },
+    {
+      "name": "a footnote label in an image description",
+      "type": "markdown",
+      "doc": "![alt[^a]](pic.png)\n\n[^a]: ![](fromalt.png)",
+      "expect": [
+        {
+          "path": "pic.png"
+        }
+      ],
+      "client": [
+        "unsupported"
+      ]
+    },
+    {
+      "name": "absolute references",
+      "type": "markdown",
+      "doc": "![](file:///C:/Users/me/a.png) ![](C:\\Users\\me\\b.png) ![](/Users/me/c.png)",
+      "expect": [
+        {
+          "path": "_abs/d8eaa3f8655b31b9628bf76f82397617"
+        },
+        {
+          "path": "_abs/5fda16863c64b18fa7faf0ce4d3b8461"
+        },
+        {
+          "path": "_abs/bb943db9b006750853b24bf4d0748240"
+        }
+      ]
+    },
+    {
+      "name": "a drive letter without a slash",
+      "type": "markdown",
+      "doc": "![](C:a.png)",
+      "expect": [
+        "unsupported"
+      ]
+    },
+    {
+      "name": "remote images, data and other schemes",
+      "type": "markdown",
+      "doc": "![](//cdn.example.com/a.png) ![](https://example.com/%E9.png) ![](data:image/png;base64,AAAA) ![](mailto:a@example.com)",
+      "expect": [
+        "not_counted",
+        "not_counted",
+        "not_counted",
+        "not_counted"
+      ]
+    },
+    {
+      "name": "a relative reference under _abs",
+      "type": "markdown",
+      "doc": "![](_abs/a.png) ![](x/_abs/a.png)",
+      "expect": [
+        "unsupported",
+        {
+          "path": "x/_abs/a.png"
+        }
+      ]
+    },
+    {
+      "name": "a path at and over 512 bytes",
+      "type": "markdown",
+      "doc": "![](aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png) ![](aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png)",
+      "expect": [
+        {
+          "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"
+        },
+        "unsupported"
+      ]
+    },
+    {
+      "name": "src, srcset and picture sources",
+      "type": "html",
+      "doc": "<img src=\"img/a.png\"><img srcset=\"b.png 1x, c.png 2x\"><picture><source srcset=\"d.png\"><img src=\"e.png\"></picture>",
+      "refs": [
+        "img/a.png",
+        "b.png",
+        "c.png",
+        "d.png",
+        "e.png"
+      ],
+      "expect": [
+        {
+          "path": "img/a.png"
+        },
+        {
+          "path": "b.png"
+        },
+        {
+          "path": "c.png"
+        },
+        {
+          "path": "d.png"
+        },
+        {
+          "path": "e.png"
+        }
+      ]
+    },
+    {
+      "name": "a comma in a srcset address and width descriptors",
+      "type": "html",
+      "doc": "<img srcset=\"a,b.png 100w, c.png 200w\">",
+      "refs": [
+        "a,b.png",
+        "c.png"
+      ],
+      "expect": [
+        {
+          "path": "a,b.png"
+        },
+        {
+          "path": "c.png"
+        }
+      ]
+    },
+    {
+      "name": "character references",
+      "type": "html",
+      "doc": "<img src=\"a&amp;b.png\"><img src=\"caf&eacute;.png\"><img src=\"a&#65;.png\"><img src=\"a&#65.png\">",
+      "refs": [
+        "a&b.png",
+        "café.png",
+        "aA.png",
+        "aA.png"
+      ],
+      "expect": [
+        {
+          "path": "a&b.png"
+        },
+        {
+          "path": "café.png"
+        },
+        {
+          "path": "aA.png"
+        },
+        {
+          "path": "aA.png"
+        }
+      ]
+    },
+    {
+      "name": "legacy references without a semicolon",
+      "type": "html",
+      "doc": "<img src=\"a&copy.png\"><img src=\"a&copyb.png\"><img src=\"a&copy=b.png\">",
+      "refs": [
+        "a©.png",
+        "a&copyb.png",
+        "a&copy=b.png"
+      ],
+      "expect": [
+        {
+          "path": "a©.png"
+        },
+        {
+          "path": "a&copyb.png"
+        },
+        {
+          "path": "a&copy=b.png"
+        }
+      ]
+    },
+    {
+      "name": "comments, scripts and templates hold no image",
+      "type": "html",
+      "doc": "<!-- <img src=\"c.png\"> --><script>let s = '<img src=\"s.png\">';</script><template><img src=\"t.png\"></template><img src=\"real.png\">",
+      "refs": [
+        "real.png"
+      ],
+      "expect": [
+        {
+          "path": "real.png"
+        }
+      ]
+    },
+    {
+      "name": "a line break and surrounding whitespace in the value",
+      "type": "html",
+      "doc": "<img src=\"img/\na.png\"><img src=\"  b.png\t\">",
+      "refs": [
+        "img/\na.png",
+        "  b.png\t"
+      ],
+      "expect": [
+        {
+          "path": "img/a.png"
+        },
+        {
+          "path": "b.png"
+        }
+      ]
+    },
+    {
+      "name": "a base element",
+      "type": "html",
+      "doc": "<base href=\"sub/\"><img src=\"a.png\"><img src=\"https://example.com/y.png\">",
+      "refs": [
+        "a.png",
+        "https://example.com/y.png"
+      ],
+      "expect": [
+        "unsupported",
+        "not_counted"
+      ]
+    },
+    {
+      "name": "a base element without href",
+      "type": "html",
+      "doc": "<base target=\"_blank\"><img src=\"a.png\">",
+      "refs": [
+        "a.png"
+      ],
+      "expect": [
+        {
+          "path": "a.png"
+        }
+      ]
+    },
+    {
+      "name": "absolute references are not taken from HTML",
+      "type": "html",
+      "doc": "<img src=\"file:///C:/a.png\"><img src=\"C:\\a.png\"><img src=\"C:a.png\"><img src=\"/Users/a.png\">",
+      "refs": [
+        "file:///C:/a.png",
+        "C:\\a.png",
+        "C:a.png",
+        "/Users/a.png"
+      ],
+      "expect": [
+        "unsupported",
+        "unsupported",
+        "unsupported",
+        "unsupported"
+      ]
+    },
+    {
+      "name": "remote images, data and other schemes",
+      "type": "html",
+      "doc": "<img src=\"//cdn.example.com/a.png\"><img src=\"https://example.com/%E9.png\"><img src=\"data:image/png;base64,AAAA\"><img src=\"mailto:a@example.com\">",
+      "refs": [
+        "//cdn.example.com/a.png",
+        "https://example.com/%E9.png",
+        "data:image/png;base64,AAAA",
+        "mailto:a@example.com"
+      ],
+      "expect": [
+        "not_counted",
+        "not_counted",
+        "not_counted",
+        "not_counted"
+      ]
+    },
+    {
+      "name": "addresses the browser resolves another way",
+      "type": "html",
+      "doc": "<img src=\"a//../b.png\"><img src=\"a%2Fb/../c.png\"><img src=\"a/%2e%2e/b.png\">",
+      "refs": [
+        "a//../b.png",
+        "a%2Fb/../c.png",
+        "a/%2e%2e/b.png"
+      ],
+      "expect": [
+        "unsupported",
+        "unsupported",
+        {
+          "path": "b.png"
+        }
+      ]
+    },
+    {
+      "name": "encoded slash, encoded percent, bare percent, not UTF-8",
+      "type": "html",
+      "doc": "<img src=\"a%2Fb.png\"><img src=\"100%25.png\"><img src=\"100%.png\"><img src=\"%FF.png\">",
+      "refs": [
+        "a%2Fb.png",
+        "100%25.png",
+        "100%.png",
+        "%FF.png"
+      ],
+      "expect": [
+        {
+          "path": "a/b.png"
+        },
+        {
+          "path": "100%.png"
+        },
+        "unsupported",
+        "unsupported"
+      ]
+    },
+    {
+      "name": "dot segments and the folder's edge",
+      "type": "html",
+      "doc": "<img src=\"a/../b.png\"><img src=\"./c.png\"><img src=\"../d.png\">",
+      "refs": [
+        "a/../b.png",
+        "./c.png",
+        "../d.png"
+      ],
+      "expect": [
+        {
+          "path": "b.png"
+        },
+        {
+          "path": "c.png"
+        },
+        "outside"
+      ]
+    },
+    {
+      "name": "query, fragment and backslash",
+      "type": "html",
+      "doc": "<img src=\"a.png?v=1\"><img src=\"b.png#x\"><img src=\"img\\c.png\">",
+      "refs": [
+        "a.png?v=1",
+        "b.png#x",
+        "img\\c.png"
+      ],
+      "expect": [
+        {
+          "path": "a.png"
+        },
+        {
+          "path": "b.png"
+        },
+        {
+          "path": "img/c.png"
+        }
+      ]
+    },
+    {
+      "name": "a relative reference under _abs, and a path over 512 bytes",
+      "type": "html",
+      "doc": "<img src=\"_abs/a.png\"><img src=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png\">",
+      "refs": [
+        "_abs/a.png",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"
+      ],
+      "expect": [
+        "unsupported",
+        "unsupported"
+      ]
+    }
+  ]
+}
