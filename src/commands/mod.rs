@@ -18,7 +18,6 @@ pub(crate) fn set_optional_arg<T: serde::Serialize>(
 pub mod analyze;
 pub mod auth;
 pub mod completions;
-pub mod devices;
 pub mod doctor;
 pub mod explore;
 pub mod find_paths;

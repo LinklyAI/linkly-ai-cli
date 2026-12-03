@@ -70,10 +70,6 @@ pub struct ConnectionInfo {
     /// `None` when the caller did not name itself, or named itself something
     /// we cannot put in a header.
     pub client_name: Option<String>,
-    /// `--device`: the computer every tool call on this connection asks for.
-    /// Only with `--remote`, and only for the commands that look on one
-    /// computer; `None` leaves the choice to the gateway.
-    pub device: Option<String>,
 }
 
 /// Header carrying the calling application's name to Desktop's access log.
@@ -203,7 +199,6 @@ pub fn resolve(
             is_remote: true,
             mode: ConnectionMode::Remote,
             client_name,
-            device: None,
         });
     }
 
@@ -251,7 +246,6 @@ pub fn resolve(
         is_remote: false,
         mode: ConnectionMode::Local,
         client_name,
-        device: None,
     })
 }
 
@@ -273,7 +267,6 @@ fn lan_connection(
         },
         base_url: base,
         client_name,
-        device: None,
     }
 }
 

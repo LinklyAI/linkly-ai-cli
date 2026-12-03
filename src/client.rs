@@ -327,19 +327,17 @@ impl McpClient {
         conn: &ConnectionInfo,
     ) -> Result<Vec<Content>> {
         // Convert Value to JsonObject (Map<String, Value>)
-        let serde_json::Value::Object(mut arguments) = args else {
-            bail!("Arguments must be a JSON object");
+        let arguments = match args {
+            serde_json::Value::Object(map) => Some(map),
+            _ => bail!("Arguments must be a JSON object"),
         };
-        if let Some(device) = &conn.device {
-            arguments.insert("device".to_string(), serde_json::json!(device));
-        }
 
         let call_result = tokio::time::timeout(
             CALL_TOOL_TIMEOUT,
             self.service.call_tool(CallToolRequestParams {
                 meta: None,
                 name: Cow::Owned(name.to_string()),
-                arguments: Some(arguments),
+                arguments,
                 task: None,
             }),
         )
@@ -573,7 +571,6 @@ mod tests {
                 ConnectionMode::Local
             },
             client_name: None,
-            device: None,
         }
     }
 
