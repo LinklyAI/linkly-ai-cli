@@ -744,7 +744,7 @@ pub struct PagesInput {
         Who can open the Page: private (default for a new Page, only the \
         author) or public (anyone with the link). save accepts it only when \
         it creates a Page and never changes it on an existing one; update \
-        also accepts password (Pro) and returns the password. null = omitted.\
+        also accepts password (Pro and above) and returns the password. null = omitted.\
     ")]
     pub access: Option<String>,
 
@@ -1216,7 +1216,7 @@ impl StdioBridgeHandler {
             author (they see Manage and can open private Pages). Tell the user both links.\
             \n\
             \naccess: private (default for new Pages): only the author can open the Page. public: \
-            anyone with the link can open it. update also accepts password (Pro): visitors must \
+            anyone with the link can open it. update also accepts password (Pro and above): visitors must \
             enter a password to open the Page. update with access=password returns the password, \
             creating one if the Page has none, so call it again to look the password up; passwords \
             are generated and cannot be chosen. update with reset_password=true replaces the \
@@ -1226,7 +1226,7 @@ impl StdioBridgeHandler {
             \nPublic Pages can be opened by anyone and may appear in search engines; once your \
             Linkly AI Pages homepage launches, they are listed there and in RSS. Email allow-lists \
             are not available yet.\
-            \nLimits: Free 8 MB per file and 50 Pages; Pro 100 MB and 1000 Pages.\
+            \nLimits: Free 8 MB per file and 50 Pages; Pro 100 MB and 1000 Pages; Max 100 MB and 3000 Pages.\
             \n\
             \nExamples:\
             \n{\"action\":\"save\",\"file_path\":\"/Users/me/reports/q3-growth.html\",\"description\":\"Q3 \
