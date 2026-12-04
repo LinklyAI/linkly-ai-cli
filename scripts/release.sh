@@ -99,6 +99,24 @@ generate_release_notes() {
   echo ""
 }
 
+# Bring the bundled guide up to the newest guide release, so every release
+# carries it. A change lands as its own commit, after the guide tests pass.
+sync_guide() {
+  bash scripts/sync-guide.sh
+  if git diff --quiet -- guide/; then
+    return
+  fi
+  if ! cargo test --quiet guide > /dev/null; then
+    print_error "The synced guide fails its tests (cargo test guide); the guide files are left changed for a look"
+    exit 1
+  fi
+  local version
+  version=$(jq -r .version guide/guide-cli.json)
+  git add guide/
+  git commit -m "chore: sync the guide to $version" > /dev/null
+  print_success "Guide $version bundled"
+}
+
 update_cargo_version() {
   # Update version in Cargo.toml — replace only the first 'version = "..."' (under [package])
   # Uses awk for cross-platform compatibility (BSD sed doesn't support 0,/pattern/ ranges)
@@ -123,7 +141,7 @@ confirm_and_execute() {
   echo -e "${BOLD}Step 4: Confirm${NC}"
   echo -e "  Version: $CURRENT_VERSION -> ${BOLD}$NEW_VERSION${NC}"
   echo "  Tag:     v$NEW_VERSION"
-  echo "  Files:   Cargo.toml, Cargo.lock"
+  echo "  Files:   Cargo.toml, Cargo.lock (and guide/, when a newer guide is out)"
   echo "  Action:  Commit, tag, push to origin -> triggers CI/CD"
   echo ""
 
@@ -134,6 +152,9 @@ confirm_and_execute() {
   fi
 
   echo ""
+  echo "Syncing the guide... "
+  sync_guide
+
   echo -n "Updating version... "
   update_cargo_version
   echo -e "${GREEN}OK${NC}"

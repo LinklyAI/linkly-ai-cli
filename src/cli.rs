@@ -636,7 +636,7 @@ pub enum PagesAction {
         #[arg(long, value_hint = clap::ValueHint::Other)]
         description: Option<String>,
 
-        /// Who can open it: private, public, or password (Pro; prints the password, made if there is none). Agents: only after the user agreed
+        /// Who can open it: private, public, or password (Pro and above; prints the password, made if there is none). Agents: only after the user agreed
         #[arg(long, value_hint = clap::ValueHint::Other)]
         access: Option<String>,
 
