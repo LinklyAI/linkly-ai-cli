@@ -1,3 +1,4 @@
+mod account;
 mod bridge;
 mod cli;
 mod client;

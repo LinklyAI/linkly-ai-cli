@@ -597,25 +597,31 @@ async fn finish(
         eprintln!("Warning: {:#}", e);
     }
 
-    let account = validate_key(api_key).await;
+    let account = crate::account::lookup(REMOTE_BASE_URL, api_key).await;
     let preview = mask_key(api_key);
     if json {
         let mut obj = serde_json::json!({ "status": "ok", "key_preview": preview });
         match &account {
             Ok(acc) => {
-                obj["account"] = serde_json::json!(acc.label());
+                let id = acc.email.as_deref().or(acc.username.as_deref());
+                obj["account"] = serde_json::json!(id.unwrap_or("your account"));
                 obj["plan"] = serde_json::json!(acc.plan);
             }
             Err(reason) => {
                 obj["account"] = serde_json::Value::Null;
-                obj["validate_error"] = serde_json::json!(reason);
+                obj["validate_error"] = serde_json::json!(reason.to_string());
             }
         }
         println!("{}", obj);
     } else {
         match &account {
             Ok(acc) => match &acc.plan {
-                Some(plan) => println!("{} Logged in as {} ({})", "✓".green(), acc.label(), display_plan(plan)),
+                Some(plan) => println!(
+                    "{} Logged in as {} ({})",
+                    "✓".green(),
+                    acc.label(),
+                    crate::account::display_plan(Some(plan))
+                ),
                 None => println!("{} Logged in as {}", "✓".green(), acc.label()),
             },
             Err(reason) => println!(
@@ -630,64 +636,6 @@ async fn finish(
         println!("  Run `linkly doctor --remote` to check the remote connection and whether your desktop is online.");
     }
     Ok(())
-}
-
-struct Account {
-    email: Option<String>,
-    username: Option<String>,
-    plan: Option<String>,
-}
-
-impl Account {
-    fn label(&self) -> String {
-        self.email
-            .clone()
-            .or_else(|| self.username.clone())
-            .unwrap_or_else(|| "your account".to_string())
-    }
-}
-
-#[derive(Deserialize)]
-struct ValidateResponse {
-    email: Option<String>,
-    username: Option<String>,
-    quota: Option<ValidateQuota>,
-}
-
-#[derive(Deserialize)]
-struct ValidateQuota {
-    plan: Option<String>,
-}
-
-/// Ask the gateway who the key belongs to (`/v1/validate`, quota-free).
-async fn validate_key(api_key: &str) -> std::result::Result<Account, String> {
-    let resp = http_client()
-        .map_err(|e| e.to_string())?
-        .get(format!("{}/v1/validate", REMOTE_BASE_URL))
-        .bearer_auth(api_key)
-        .send()
-        .await
-        .map_err(|_| "gateway unreachable".to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("gateway returned HTTP {}", resp.status().as_u16()));
-    }
-    let body: ValidateResponse = resp
-        .json()
-        .await
-        .map_err(|_| "unexpected gateway response".to_string())?;
-    Ok(Account {
-        email: body.email,
-        username: body.username,
-        plan: body.quota.and_then(|q| q.plan),
-    })
-}
-
-fn display_plan(plan: &str) -> String {
-    match plan {
-        "pro" => "Pro".to_string(),
-        "free" => "Free".to_string(),
-        other => other.to_string(),
-    }
 }
 
 // ─── pending file ───────────────────────────────────────────────

@@ -1,28 +1,18 @@
 use anyhow::{bail, Result};
 use owo_colors::OwoColorize;
-use serde::Deserialize;
 
+use crate::account::{display_plan, Account, LookupError};
 use crate::connection::{
     credentials_path, delete_lan_credentials, delete_remote_credentials, normalize_endpoint,
     read_credentials_api_key, read_lan_credentials, read_remote_key_source,
     save_credentials_api_key, save_lan_credentials, LanCredentials, LOGIN_KEY_SOURCE,
+    REMOTE_BASE_URL,
 };
 use crate::constants::web_base_url;
 use crate::output;
 
 /// Where users manage (and revoke) their keys by hand.
 const DASHBOARD_KEYS_URL: &str = "https://linkly.ai/dashboard/integrations";
-
-/// Endpoint used to validate a stored key and resolve its plan. It is a
-/// read-only quota probe — it does not consume quota — and it is the only
-/// gateway route that echoes the caller's plan.
-const AUTH_STATUS_URL: &str = "https://mcp.linkly.ai/v1/rate-limit-status";
-
-/// Subset of `/v1/rate-limit-status` we care about here.
-#[derive(Deserialize)]
-struct AuthStatusResponse {
-    plan: Option<String>,
-}
 
 /// Which stored credential an `auth` subcommand acts on. Mirrors the
 /// `--remote` / `--lan` connection flags; `Remote` is the default because it is
@@ -82,8 +72,8 @@ pub fn set_lan_key(token: &str, endpoint: &str) -> Result<()> {
 /// Handle `linkly auth status`.
 ///
 /// Reports what is stored locally first, then — only if a remote key is
-/// present — asks the gateway whether it is still valid and which plan it
-/// resolves to. A network failure degrades to "unknown" rather than failing
+/// present — asks the gateway which account the key belongs to and on which
+/// plan. A network failure degrades to "unknown" rather than failing
 /// the command: knowing which key is configured is useful offline. The LAN
 /// connection is only reported, never probed (`linkly doctor --lan` does that).
 pub async fn status(json_mode: bool) -> Result<()> {
@@ -95,7 +85,7 @@ pub async fn status(json_mode: bool) -> Result<()> {
     let path = credentials_path()?;
     let source = remote_key_source_name();
     let probe = match &key {
-        Some(key) => Some(probe_key(key).await),
+        Some(key) => Some(crate::account::lookup(REMOTE_BASE_URL, key).await),
         None => None,
     };
 
@@ -108,12 +98,16 @@ pub async fn status(json_mode: bool) -> Result<()> {
             remote["source"] = serde_json::json!(source);
         }
         match &probe {
-            Some(KeyProbe::Valid { plan }) => {
+            Some(Ok(account)) => {
                 remote["valid"] = serde_json::json!(true);
-                remote["plan"] = serde_json::json!(plan);
+                remote["plan"] = serde_json::json!(display_plan(account.plan.as_deref()));
+                remote["account"] = serde_json::json!({
+                    "email": account.email,
+                    "username": account.username,
+                });
             }
-            Some(KeyProbe::Invalid) => remote["valid"] = serde_json::json!(false),
-            Some(KeyProbe::Unknown { reason }) => {
+            Some(Err(LookupError::Rejected)) => remote["valid"] = serde_json::json!(false),
+            Some(Err(LookupError::Unknown(reason))) => {
                 remote["valid"] = serde_json::Value::Null;
                 remote["probe_error"] = serde_json::json!(reason);
             }
@@ -133,7 +127,7 @@ pub async fn status(json_mode: bool) -> Result<()> {
                 " or `linkly auth set-key <api-key>` to configure remote access."
             ));
         }
-        for field in ["key_preview", "valid", "plan", "probe_error"] {
+        for field in ["key_preview", "valid", "plan", "account", "probe_error"] {
             if let Some(value) = obj["remote"].get(field).cloned() {
                 obj[field] = value;
             }
@@ -151,24 +145,27 @@ pub async fn status(json_mode: bool) -> Result<()> {
             crate::agent_login_hint!()
         )),
         Some(key) => {
+            if let Some(Ok(account)) = &probe {
+                print_account(account);
+            }
             println!(
-                "    {}     {}  {}",
+                "    {}      {}  {}",
                 "Key".dimmed(),
                 mask_key(key),
                 remote_key_origin().dimmed()
             );
             let state = match &probe {
-                Some(KeyProbe::Valid { plan }) => format!("{}, {} plan", "valid".green(), plan),
-                Some(KeyProbe::Invalid) => format!(
-                    concat!("{}\n            ", crate::key_rejected_hint!()),
+                Some(Ok(_)) => "valid".green().to_string(),
+                Some(Err(LookupError::Rejected)) => format!(
+                    concat!("{}\n             ", crate::key_rejected_hint!()),
                     "rejected".red()
                 ),
-                Some(KeyProbe::Unknown { reason }) => {
+                Some(Err(LookupError::Unknown(reason))) => {
                     format!("{} ({})", "unknown".yellow(), reason)
                 }
                 None => String::new(),
             };
-            println!("    {}  {}", "Status".dimmed(), state);
+            println!("    {}   {}", "Status".dimmed(), state);
         }
     }
 
@@ -190,6 +187,16 @@ pub async fn status(json_mode: bool) -> Result<()> {
 
     println!("\n  {} {}", "Credentials file:".dimmed(), path.display());
     Ok(())
+}
+
+/// The account lines of `auth status`, above the key.
+fn print_account(account: &Account) {
+    println!("    {}  {}", "Account".dimmed(), account.label());
+    println!(
+        "    {}     {}",
+        "Plan".dimmed(),
+        display_plan(account.plan.as_deref())
+    );
 }
 
 /// `source` of the stored remote key for JSON: "login" or "set_key".
@@ -348,69 +355,6 @@ async fn revoke_login_key(key: &str) -> std::result::Result<Revocation, String> 
     }
 }
 
-/// Outcome of asking the gateway about a stored key.
-enum KeyProbe {
-    Valid { plan: String },
-    Invalid,
-    Unknown { reason: String },
-}
-
-async fn probe_key(key: &str) -> KeyProbe {
-    let client = match crate::http::client_builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-    {
-        Ok(client) => client,
-        Err(e) => {
-            return KeyProbe::Unknown {
-                reason: e.to_string(),
-            }
-        }
-    };
-
-    let resp = match client.get(AUTH_STATUS_URL).bearer_auth(key).send().await {
-        Ok(resp) => resp,
-        Err(_) => {
-            return KeyProbe::Unknown {
-                reason: "gateway unreachable".to_string(),
-            }
-        }
-    };
-
-    let code = resp.status().as_u16();
-    if code == 401 || code == 403 {
-        return KeyProbe::Invalid;
-    }
-    if !(200..300).contains(&code) {
-        return KeyProbe::Unknown {
-            reason: format!("gateway returned HTTP {}", code),
-        };
-    }
-
-    match resp.json::<AuthStatusResponse>().await {
-        // A 2xx means the key authenticated. `plan` is additive on the gateway
-        // side, so an older deployment that omits it still counts as valid.
-        Ok(body) => KeyProbe::Valid {
-            plan: display_plan(body.plan.as_deref()),
-        },
-        Err(_) => KeyProbe::Valid {
-            plan: display_plan(None),
-        },
-    }
-}
-
-/// Render the gateway's plan token for humans. Unknown tokens pass through
-/// verbatim rather than being coerced to "Free" — mislabelling a paying user's
-/// plan is worse than showing a token we don't recognise.
-fn display_plan(plan: Option<&str>) -> String {
-    match plan {
-        Some("pro") => "Pro".to_string(),
-        Some("free") => "Free".to_string(),
-        Some(other) => other.to_string(),
-        None => "unknown".to_string(),
-    }
-}
-
 /// Mask a key for display: keep the `lkai_` prefix plus four characters at each
 /// end, so two keys can be told apart without printing a usable secret.
 pub(crate) fn mask_key(key: &str) -> String {
@@ -493,14 +437,6 @@ mod tests {
     fn mask_key_fully_masks_short_input() {
         // Never reveal a prefix+tail of something too short to spare them.
         assert_eq!(mask_key("lkai_abcd"), "*********");
-    }
-
-    #[test]
-    fn display_plan_maps_known_tokens_and_passes_through_others() {
-        assert_eq!(display_plan(Some("pro")), "Pro");
-        assert_eq!(display_plan(Some("free")), "Free");
-        assert_eq!(display_plan(Some("enterprise")), "enterprise");
-        assert_eq!(display_plan(None), "unknown");
     }
 
     #[test]

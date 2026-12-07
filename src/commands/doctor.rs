@@ -357,8 +357,9 @@ async fn run_remote(conn: &ConnectionInfo) -> Vec<Check> {
         advice: None,
     });
 
-    // 2. Server reachability + 3. Auth + 4. Tunnel status
+    // 2. Server reachability + 3. Auth + 4. Tunnel status + the computers
     run_health_check(&mut checks, conn, true).await;
+    name_the_account(&mut checks, conn).await;
 
     // 5. MCP round-trip (only if all previous checks passed)
     let all_ok = checks.iter().all(|c| c.ok);
@@ -369,11 +370,77 @@ async fn run_remote(conn: &ConnectionInfo) -> Vec<Check> {
     checks
 }
 
+/// Once the key works, say whose it is and on which plan. Without an answer
+/// the Auth check stays as it was: the key did authenticate.
+async fn name_the_account(checks: &mut [Check], conn: &ConnectionInfo) {
+    let Some(auth) = checks.iter_mut().find(|c| c.name == "Auth" && c.ok) else {
+        return;
+    };
+    let Some(key) = conn
+        .auth_header
+        .as_deref()
+        .and_then(|h| h.strip_prefix("Bearer "))
+    else {
+        return;
+    };
+    if let Ok(account) = crate::account::lookup(&conn.base_url, key).await {
+        auth.detail = account_detail(&account);
+    }
+}
+
+fn account_detail(account: &crate::account::Account) -> String {
+    format!(
+        "Signed in as {}, {} plan",
+        account.label(),
+        crate::account::display_plan(account.plan.as_deref())
+    )
+}
+
+/// The Computers check: how many the plan allows, how many are online, and
+/// each one on a line of its own.
+fn describe_devices(devices: &connection::RemoteDevices) -> String {
+    let mut detail = format!(
+        "{} of {} in use, {} online",
+        devices.list.len(),
+        devices.limit,
+        devices.online
+    );
+    if let Some(plan) = devices.plan.as_deref() {
+        detail.push_str(&format!(
+            " ({} plan)",
+            crate::account::display_plan(Some(plan))
+        ));
+    }
+    let width = devices
+        .list
+        .iter()
+        .map(|d| d.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    for device in &devices.list {
+        let mut state = vec![if device.online { "online" } else { "offline" }.to_string()];
+        if device.primary {
+            state.push("primary".to_string());
+        }
+        if let Some(version) = &device.app_version {
+            state.push(format!("v{}", version));
+        }
+        detail.push_str(&format!(
+            "\n{:width$}  {}",
+            device.name,
+            state.join(", "),
+            width = width
+        ));
+    }
+    detail
+}
+
 // ── Shared health check ─────────────────────────────────
 
 async fn run_health_check(checks: &mut Vec<Check>, conn: &ConnectionInfo, is_remote: bool) {
     let health_url = if is_remote {
-        format!("{}/mcp/health", conn.base_url)
+        // `devices=1`: the account's computers too, for the Computers check.
+        format!("{}/mcp/health?devices=1", conn.base_url)
     } else {
         format!("{}/health", conn.base_url)
     };
@@ -559,6 +626,15 @@ async fn run_health_check(checks: &mut Vec<Check>, conn: &ConnectionInfo, is_rem
                     )
                 },
             });
+            if let Some(devices) = &health.devices {
+                checks.push(Check {
+                    name: "Computers",
+                    ok: true,
+                    detail: describe_devices(devices),
+                    latency_ms: None,
+                    advice: None,
+                });
+            }
         }
     } else {
         // Local/LAN: parse app status
@@ -767,11 +843,16 @@ fn print_checks(checks: &[Check]) {
         } else {
             "[FAIL]".red().to_string()
         };
+        // Lines after the first line up under it.
+        let indent = format!(
+            "\n{}",
+            " ".repeat(2 + max_name_len + 1 + 2 + strip_len(&label) + 1)
+        );
         println!(
             "  {:width$}  {} {}",
             format!("{}:", check.name).dimmed(),
             label,
-            check.detail,
+            check.detail.replace('\n', &indent),
             width = max_name_len + 1
         );
     }
@@ -787,6 +868,14 @@ fn print_checks(checks: &[Check]) {
             println!("  {}", advice);
         }
     }
+}
+
+/// Visible length of a label that may carry color codes.
+fn strip_len(label: &str) -> usize {
+    ["[ok]", "[WARN]", "[FAIL]"]
+        .iter()
+        .find(|plain| label.contains(*plain))
+        .map_or(label.len(), |plain| plain.len())
 }
 
 fn print_groups_human(groups: &[Group]) {
@@ -1069,6 +1158,44 @@ mod tests {
         assert_eq!(json["hard_failures"], 0);
         assert_eq!(json["warnings"], 1);
         assert_eq!(json["status"], "warning");
+    }
+
+    #[test]
+    fn the_computers_check_lists_each_one() {
+        let devices: connection::RemoteDevices = serde_json::from_value(serde_json::json!({
+            "plan": "max",
+            "limit": 5,
+            "online": 1,
+            "list": [
+                { "name": "MacBook Pro", "os": "macos", "online": true, "primary": true, "app_version": "1.9.0" },
+                { "name": "Office PC", "os": "windows", "online": false, "primary": false, "app_version": null }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            describe_devices(&devices),
+            "2 of 5 in use, 1 online (Max plan)\nMacBook Pro  online, primary, v1.9.0\nOffice PC    offline"
+        );
+    }
+
+    #[test]
+    fn a_health_answer_without_computers_still_parses() {
+        let health: RemoteHealthResponse =
+            serde_json::from_str(r#"{"status":"ok","tunnel":"connected"}"#).unwrap();
+        assert!(health.devices.is_none());
+    }
+
+    #[test]
+    fn the_auth_check_names_the_account_and_plan() {
+        let account = crate::account::Account {
+            email: Some("a@b.c".to_string()),
+            username: Some("ann".to_string()),
+            plan: Some("max".to_string()),
+        };
+        assert_eq!(
+            account_detail(&account),
+            "Signed in as a@b.c (@ann), Max plan"
+        );
     }
 
     fn check(name: &'static str, ok: bool) -> Check {

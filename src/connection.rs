@@ -38,6 +38,29 @@ pub struct RemoteHealthResponse {
     #[allow(dead_code)]
     pub status: String,
     pub tunnel: Option<String>,
+    /// The account's computers, when asked for with `?devices=1` and the
+    /// gateway has them.
+    #[serde(default)]
+    pub devices: Option<RemoteDevices>,
+}
+
+/// The account's computers on remote access, from `/mcp/health?devices=1`.
+#[derive(Debug, Deserialize)]
+pub struct RemoteDevices {
+    pub plan: Option<String>,
+    /// How many computers the plan allows.
+    pub limit: u32,
+    pub online: u32,
+    #[serde(default)]
+    pub list: Vec<RemoteDevice>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RemoteDevice {
+    pub name: String,
+    pub online: bool,
+    pub primary: bool,
+    pub app_version: Option<String>,
 }
 
 /// Connection mode for error messages and doctor hints.
