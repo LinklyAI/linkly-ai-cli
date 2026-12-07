@@ -569,7 +569,7 @@ pub enum PagesAction {
     /// and ask whether that is what they want. For another link, save the file under
     /// another name, or pass another --title with --content
     Save {
-        /// The file to publish (Markdown, HTML, PDF, PNG, JPEG, GIF, WebP, SVG), uploaded right away; a relative path is taken from the current directory
+        /// The file to publish (Markdown, HTML, PDF, PNG, JPEG, GIF, WebP, SVG), uploaded right away; a relative path is taken from the current directory. Local images a Markdown or HTML file references go with it when they are in its folder or below
         #[arg(long, value_hint = clap::ValueHint::FilePath)]
         file_path: Option<String>,
 
