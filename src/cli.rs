@@ -14,6 +14,11 @@ Connections (commands that read or write documents):
               the tunnel (Pro, Desktop online) plus linked cloud:// libraries
               (any plan, Desktop may be offline). Sign in: `linkly auth login`
               (agents: see `linkly auth login --help`)
+              With several computers online, each command looks on one: the
+              default one, or the one that --library or an id names.
+              `linkly list-libraries --remote` shows them and what to pass, e.g.
+              --library local://<device>/all for everything on one. Ids that
+              name their computer (local://<device>/42) work only with --remote
   `linkly doctor` checks all of them; notes always live on the Desktop machine.
   `linkly pages` needs none of them: it goes to Linkly AI with the CLI's own sign-in.
 
@@ -95,7 +100,7 @@ pub enum Command {
 
     /// Get a bird's-eye overview of all documents or a specific library
     Explore {
-        /// Restrict to a specific library. Local: a plain name or local://<id>. Cloud (--remote only): cloud://<owner>/<slug>
+        /// Restrict to a specific library. Local: a plain name or local://<id>. With --remote also local://<device>/<name>, local://<device>/all (everything on one computer) and cloud://<owner>/<slug>
         #[arg(long, value_hint = clap::ValueHint::Other)]
         library: Option<String>,
 
@@ -119,7 +124,7 @@ a cloud library is not counted (use `explore` for one).")]
         #[arg(long, value_hint = clap::ValueHint::Other, value_delimiter = ',')]
         sections: Vec<String>,
 
-        /// Restrict to one local library: a plain name or local://<id>
+        /// Restrict to one local library: a plain name or local://<id>. With --remote also local://<device>/<name> or local://<device>/all (everything on one computer)
         #[arg(long, value_hint = clap::ValueHint::Other)]
         library: Option<String>,
 
@@ -154,7 +159,7 @@ a cloud library is not counted (use `explore` for one).")]
         #[arg(long, value_hint = clap::ValueHint::Other, value_delimiter = ',', required = true)]
         patterns: Vec<String>,
 
-        /// Restrict to a specific library. Local: a plain name or local://<id>. Cloud (--remote only): cloud://<owner>/<slug>
+        /// Restrict to a specific library. Local: a plain name or local://<id>. With --remote also local://<device>/<name>, local://<device>/all (everything on one computer) and cloud://<owner>/<slug>
         #[arg(long, value_hint = clap::ValueHint::Other)]
         library: Option<String>,
 
@@ -195,7 +200,7 @@ year, or one with a word, runs both. cloud:// results carry no `matched_by`.")]
         #[arg(long, value_delimiter = ',')]
         r#type: Option<Vec<String>>,
 
-        /// Restrict search to a specific library. Local: a plain name or local://<id>. Cloud (--remote only): cloud://<owner>/<slug>
+        /// Restrict search to a specific library. Local: a plain name or local://<id>. With --remote also local://<device>/<name>, local://<device>/all (everything on one computer) and cloud://<owner>/<slug>
         #[arg(long, value_hint = clap::ValueHint::Other)]
         library: Option<String>,
 
@@ -215,7 +220,7 @@ year, or one with a word, runs both. cloud:// results carry no `matched_by`.")]
         #[arg(long, value_parser = ["default", "newest", "oldest"])]
         time_sort: Option<String>,
 
-        /// Search scope: 'folder' (default) searches all indexed content, your clip annotations included; 'notes' restricts results to your markdown notes and IGNORES --library and --path-glob; 'annotations' matches only the text of your own clip annotations (keyword-only, no field:value clauses), so only documents carrying annotations are returned — the other filters still apply
+        /// Search scope: 'folder' (default) searches all indexed content, your clip annotations included; 'notes' restricts results to your markdown notes and IGNORES --path-glob and --library (a computer it names still counts); 'annotations' matches only the text of your own clip annotations (keyword-only, no field:value clauses), so only documents carrying annotations are returned — the other filters still apply
         #[arg(long, value_hint = clap::ValueHint::Other)]
         scope: Option<String>,
 
@@ -340,7 +345,7 @@ block reports total, has_more and next_annotations_offset.")]
         #[arg(long, value_hint = clap::ValueHint::Other)]
         scope: String,
 
-        /// Which library to list (--scope library only; required there). Local: a plain name or local://<id>. Cloud (--remote only): cloud://<owner>/<slug>. See `linkly list-libraries`
+        /// Which library to list; required with --scope library. Local: a plain name or local://<id>. With --remote also local://<device>/<name>, local://<device>/all (everything on one computer) and cloud://<owner>/<slug>. The other scopes take only local://<device>/all: the computer to look on. See `linkly list-libraries`
         #[arg(long, value_hint = clap::ValueHint::Other)]
         library: Option<String>,
 
@@ -393,7 +398,8 @@ block reports total, has_more and next_annotations_offset.")]
     /// Writes to the Notes folder of your Desktop. With --remote the write still
     /// lands on that machine, forwarded through the tunnel — notes are never
     /// stored in the cloud, so there is no cloud library to target and none to
-    /// fall back on when Desktop is offline
+    /// fall back on when Desktop is offline. With several computers online, a new
+    /// note goes to the default one
     NoteSave {
         /// Operation mode: 'create' writes a new note, 'edit' rewrites an existing one (edit requires --note-id and --base-version together)
         #[arg(long, value_parser = ["create", "edit"])]
@@ -403,7 +409,7 @@ block reports total, has_more and next_annotations_offset.")]
         #[arg(long)]
         content: String,
 
-        /// Note UUID. Required for --mode edit
+        /// Note id from `linkly list --scope notes`. Required for --mode edit
         #[arg(long, value_hint = clap::ValueHint::Other)]
         note_id: Option<String>,
 
