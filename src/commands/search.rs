@@ -183,6 +183,14 @@ mod tests {
     }
 
     #[test]
+    fn mail_types_are_accepted() {
+        assert_eq!(
+            validate_doc_types(Some(vec!["eml".into(), "MBOX".into()])),
+            Ok(Some(vec!["eml".into(), "mbox".into()]))
+        );
+    }
+
+    #[test]
     fn mixed_valid_types_pass() {
         assert_eq!(
             validate_doc_types(Some(vec!["pdf".into(), "pptx".into(), "md".into()])),

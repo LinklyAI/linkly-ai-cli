@@ -196,7 +196,7 @@ year, or one with a word, runs both. cloud:// results carry no `matched_by`.")]
         #[arg(long)]
         limit: Option<usize>,
 
-        /// Filter by document types (comma-separated, e.g. pdf,md,xlsx,csv,docx,doc,pptx,epub,rtf)
+        /// Filter by document types (comma-separated, e.g. pdf,md,xlsx,csv,docx,doc,pptx,epub,rtf,eml)
         #[arg(long, value_delimiter = ',')]
         r#type: Option<Vec<String>>,
 
@@ -353,7 +353,7 @@ block reports total, has_more and next_annotations_offset.")]
         #[arg(long, value_hint = clap::ValueHint::DirPath)]
         path: Option<String>,
 
-        /// Filter by document types (comma-separated, e.g. pdf,md,xlsx,csv,docx,doc,pptx,epub,rtf) — --scope folder/library only
+        /// Filter by document types (comma-separated, e.g. pdf,md,xlsx,csv,docx,doc,pptx,epub,rtf,eml) — --scope folder/library only
         #[arg(long, value_delimiter = ',')]
         r#type: Option<Vec<String>>,
 

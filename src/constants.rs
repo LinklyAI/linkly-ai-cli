@@ -13,8 +13,8 @@
 /// Note: the MCP bridge (`linkly mcp`) passes `doc_types` through without
 /// validation, so an out-of-date CLI never blocks a bridged client.
 pub const VALID_DOC_TYPES: &[&str] = &[
-    "pdf", "md", "xlsx", "csv", "docx", "txt", "pptx", "doc", "rtf", "epub", "html", "image",
-    "audio", "video",
+    "pdf", "md", "xlsx", "csv", "docx", "txt", "pptx", "doc", "rtf", "epub", "html", "eml", "mbox",
+    "image", "audio", "video",
 ];
 
 /// How an agent signs in, appended to every hint that suggests
