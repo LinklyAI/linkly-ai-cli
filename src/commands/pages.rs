@@ -988,6 +988,19 @@ const NO_DESKTOP_OPTIONS: &str =
 /// How the gateway starts its answer to a save before setup.
 const NOT_SET_UP: &str = "Linkly AI Pages is not set up for this account yet.";
 
+/// Where setup is finished in a browser, choosing the address there.
+const SETUP_PAGE_URL: &str = "https://linkly.ai/dashboard/pages/setup";
+
+/// Whether a setup failure says the account's username cannot be its address
+/// (another account has it, or it is not a form an address takes): the
+/// gateway's first line is `The username @<name> cannot be this account's
+/// Pages address.` The address is then chosen at linkly.ai.
+fn is_address_on_web(text: &str) -> bool {
+    let first = text.lines().next().unwrap_or_default();
+    first.starts_with("The username @")
+        && first.ends_with(" cannot be this account's Pages address.")
+}
+
 fn print_call_error(err: &anyhow::Error, json_mode: bool) -> Result<()> {
     if is_unknown_tool(err) {
         return output::print_error(NOT_AVAILABLE, json_mode);
@@ -995,6 +1008,13 @@ fn print_call_error(err: &anyhow::Error, json_mode: bool) -> Result<()> {
     if let Some(failure) = err.downcast_ref::<ToolFailure>() {
         if failure.text.starts_with(NOT_SET_UP) {
             let message = format!("{}\n\nHere, run `linkly pages setup`.", failure.text);
+            return output::print_error(&message, json_mode);
+        }
+        if is_address_on_web(&failure.text) {
+            let message = format!(
+                "{}\n\nHere, choose an address and finish setup in a browser: {SETUP_PAGE_URL}",
+                failure.text
+            );
             return output::print_error(&message, json_mode);
         }
     }
@@ -1795,6 +1815,26 @@ Upload within 30 minutes, up to 8 MB (Pro: up to 100 MB):
                 call(&["pages", "setup", "--confirm", given])["confirm_setup"],
                 "alicia"
             );
+        }
+    }
+
+    #[test]
+    fn a_username_that_cannot_be_the_address_sends_setup_to_the_web() {
+        // The gateway's answer, word for word.
+        let on_web = "The username @alicia cannot be this account's Pages address.\n\n\
+                      Someone else has it as theirs, or it is not a form an address takes.\n\n\
+                      What to do:\n\
+                      - Ask the user to choose an address and finish setup at \
+                      https://linkly.ai/dashboard/pages/setup.\n\
+                      - After setup, retry the original request.";
+        assert!(is_address_on_web(on_web));
+        for other in [
+            "This account has no username yet.\n\nWhat to do:\n- Choose a username and finish setup at https://linkly.ai/dashboard/pages/setup.",
+            NOT_SET_UP,
+            "Something else.\nThe username @alicia cannot be this account's Pages address.",
+            "",
+        ] {
+            assert!(!is_address_on_web(other), "{other}");
         }
     }
 
