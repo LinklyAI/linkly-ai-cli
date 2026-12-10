@@ -758,9 +758,10 @@ pub struct PagesInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "\
         Link of one of your Pages, such as \
-        https://alicia.linklyai.page/q3-review. Required for get, update \
-        and delete. With save it names the Page whose content to replace. \
-        null = omitted.\
+        https://alicia.linklyai.page/q3-review, or your homepage's address, \
+        such as https://alicia.linklyai.page/. Required for get, update and \
+        delete. With save it names the Page (or the homepage) whose content \
+        to replace. null = omitted.\
     ")]
     pub url: Option<String>,
 
@@ -1174,8 +1175,8 @@ impl StdioBridgeHandler {
         ),
         description = "\
             Publish a file or text as a Linkly AI Page, a web page at \
-            https://{username}.linklyai.page/{slug}, and get, update, list or delete the Pages you \
-            published.\
+            https://{address}.linklyai.page/{path}, and get, update, list or delete the Pages you \
+            published. Also changes your Linkly AI Pages homepage.\
             \n\
             \nWhen to use: the user asks to share or publish something, or wants a link to it: an \
             HTML report or tool, a Markdown document, a PDF, or an image (PNG, JPEG, GIF, WebP, \
@@ -1208,7 +1209,15 @@ impl StdioBridgeHandler {
             \n- delete: delete the Page at url. The link stops working within about a minute.\
             \n- setup: Show the account's publishing details. Ask the user to review them. Only \
             after they agree, call setup again with confirm_setup set to the username shown. Needed \
-            once per account, before the first save.\
+            once per account, before the first save. The address setup gives is the username; for \
+            another address, ask the user to choose it on the setup page at linkly.ai.\
+            \n\
+            \nYour homepage: url also takes the homepage's address, such as \
+            https://alicia.linklyai.page/. save with an .html file (or content with \
+            content_type=html) there replaces the default homepage with your own index.html, which \
+            can list your Pages through the public API at /_api/v1/; the homepage is public, so ask \
+            the user first. update changes its name (title) and introduction (description); delete \
+            brings the default homepage back; get shows its settings.\
             \n\
             \nLinks in results: url is the link to share with others; it opens for them only when \
             the Page is public or password-protected. open_url is for the user to open the Page \
@@ -1223,10 +1232,11 @@ impl StdioBridgeHandler {
             password of a password Page: the old one stops working and visitors must enter the new \
             one, so use it only when the user asks for a new password. Give passwords only to the \
             user.\
-            \nPublic Pages can be opened by anyone and may appear in search engines; once your \
-            Linkly AI Pages homepage launches, they are listed there and in RSS. Email allow-lists \
-            are not available yet.\
-            \nLimits: Free 8 MB per file and 50 Pages; Pro 100 MB and 1000 Pages; Max 100 MB and 3000 Pages.\
+            \nPublic Pages can be opened by anyone and may appear in search engines; they are \
+            listed on your homepage, in its RSS and on the discover page at linklyai.page. Email \
+            allow-lists are not available yet.\
+            \nLimits: Free 8 MB per file, 50 Pages and 100 MB in all; Pro 100 MB per file, 1000 \
+            Pages and 10 GB; Max 100 MB per file, 3000 Pages and 30 GB. list shows how much is used.\
             \n\
             \nExamples:\
             \n{\"action\":\"save\",\"file_path\":\"/Users/me/reports/q3-growth.html\",\"description\":\"Q3 \
@@ -1238,6 +1248,7 @@ impl StdioBridgeHandler {
             \n{\"action\":\"update\",\"url\":\"https://alicia.linklyai.page/q3-review\",\"reset_password\":true}\
             \n{\"action\":\"get\",\"url\":\"https://alicia.linklyai.page/q3-review\"}\
             \n{\"action\":\"delete\",\"url\":\"https://alicia.linklyai.page/q3-review\"}\
+            \n{\"action\":\"save\",\"url\":\"https://alicia.linklyai.page/\",\"file_path\":\"/Users/me/site/index.html\"}\
         "
     )]
     async fn pages(
@@ -1338,7 +1349,7 @@ const REMOTE_WRITES_WITH_PAGES: &str =
     "'note_save', 'library_link' and 'pages' are the only tools here that write.";
 /// The gateway's paragraph for accounts with Linkly AI Pages (tools-registry.ts
 /// PAGES_INSTRUCTIONS), placed the same way: before the decision guide.
-const REMOTE_PAGES_PARAGRAPH: &str = "Linkly AI Pages: 'pages' publishes a file or text as a web page that others can open. Use it only when the user asks to share or publish something or wants a link to it; if they named an Artifact, Canvas or another tool, use that, and producing a file is not consent to publish it. Tell the user both url and open_url from the result.\n\n";
+const REMOTE_PAGES_PARAGRAPH: &str = "Linkly AI Pages: 'pages' publishes a file or text as a web page that others can open. Use it only when the user asks to share or publish something or wants a link to it; if they named an Artifact, Canvas or another tool, use that, and producing a file is not consent to publish it. Tell the user both url and open_url from the result. To change the user's homepage, pass its address (https://{address}.linklyai.page/) as url.\n\n";
 
 pub(crate) fn instructions(is_remote: bool, pages: bool) -> String {
     match (is_remote, pages) {

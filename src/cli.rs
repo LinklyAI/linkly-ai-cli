@@ -593,7 +593,7 @@ pub enum PagesAction {
         #[arg(long, value_hint = clap::ValueHint::Other)]
         access: Option<String>,
 
-        /// Link of one of your Pages: replace its content. Agents: only a Page the user named
+        /// Link of one of your Pages: replace its content. Your homepage's address (such as https://alicia.linklyai.page/) replaces the homepage with an .html file; the homepage is public. Agents: only a Page the user named, and the homepage only after they agreed
         #[arg(long, value_hint = clap::ValueHint::Url)]
         url: Option<String>,
 
@@ -617,7 +617,7 @@ pub enum PagesAction {
 
     /// Details, links and settings of one of your Pages (update prints the password)
     Get {
-        /// Link of one of your Pages
+        /// Link of one of your Pages, or your homepage's address (such as https://alicia.linklyai.page/) for its settings
         #[arg(long, value_hint = clap::ValueHint::Url)]
         url: String,
 
@@ -630,7 +630,7 @@ pub enum PagesAction {
     /// The link stays the same. Agents: change only what the user asked for, and
     /// confirm the new values with them first
     Update {
-        /// Link of one of your Pages
+        /// Link of one of your Pages, or your homepage's address (such as https://alicia.linklyai.page/): --title and --description change its name and introduction
         #[arg(long, value_hint = clap::ValueHint::Url)]
         url: String,
 
@@ -658,10 +658,11 @@ pub enum PagesAction {
     ///
     /// Shows the author name, the address (it cannot be changed) and the terms,
     /// and asks before it sets anything up. The address is the account's username;
-    /// no option picks another. An account without a username chooses one at
-    /// https://linkly.ai/dashboard/pages/setup. Agents: show all of it to the user,
-    /// ask whether they want this address, and pass --confirm only after they
-    /// agreed. Being asked to publish something is not agreement to this
+    /// no option picks another. For another address, or an account without a
+    /// username, finish setup at https://linkly.ai/dashboard/pages/setup.
+    /// Agents: show all of it to the user, ask whether they want this address,
+    /// and pass --confirm only after they agreed. Being asked to publish
+    /// something is not agreement to this
     Setup {
         /// The account's username, as setup showed it: set up without asking. Agents: only after the user agreed
         #[arg(long, value_name = "USERNAME", value_hint = clap::ValueHint::Other)]
@@ -676,7 +677,7 @@ pub enum PagesAction {
     /// Its address is not used again. Agents: only a Page the user named, after
     /// they agreed to delete it
     Delete {
-        /// Link of one of your Pages
+        /// Link of one of your Pages, or your homepage's address (such as https://alicia.linklyai.page/) to bring the default homepage back
         #[arg(long, value_hint = clap::ValueHint::Url)]
         url: String,
 
