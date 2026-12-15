@@ -767,6 +767,20 @@ pub struct PagesInput {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "\
+        save, for a new Page: its address after the site, as docs/guide/install: \
+        one to three levels split by \"/\", each of lowercase letters, digits and \
+        single hyphens, up to 60 characters. A level above need not be a Page. \
+        Use only an address the user chose or agreed to (an address scheme the \
+        user gave for many Pages counts), and tell the user the address before \
+        saving. If it is taken, save fails with a free suggestion; the address is \
+        never changed for you. With url, or a file that updates its Page, it must \
+        be that Page's address. null = omitted: the address comes from the file \
+        name or title.\
+    ")]
+    pub path: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "\
         setup: the account username the user agreed to set up, as setup \
         showed it. null = omitted: setup only shows the details.\
     ")]
@@ -1198,6 +1212,8 @@ impl StdioBridgeHandler {
             to update.\
             \n  - content + content_type (markdown | html): send the text itself, for agents that \
             cannot run commands. Without url this always creates a new Page.\
+            \n  - path: the new Page's address (see path); without it the address comes from the \
+            file name or title.\
             \n  Saving new content never changes who can open the Page; use update for that.\
             \n- get: details, links and current settings of the Page at url. Never includes the \
             password; update returns it.\
@@ -1243,6 +1259,7 @@ impl StdioBridgeHandler {
             growth review\"}\
             \n{\"action\":\"save\",\"content\":\"# Weekly \
             notes\\n...\",\"content_type\":\"markdown\"}\
+            \n{\"action\":\"save\",\"file_path\":\"/Users/me/site/demo.html\",\"path\":\"design-skills/taste-skill/demo\"}\
             \n{\"action\":\"update\",\"url\":\"https://alicia.linklyai.page/q3-review\",\"access\":\"public\"}\
             \n{\"action\":\"update\",\"url\":\"https://alicia.linklyai.page/q3-review\",\"access\":\"password\"}\
             \n{\"action\":\"update\",\"url\":\"https://alicia.linklyai.page/q3-review\",\"reset_password\":true}\
@@ -1980,6 +1997,7 @@ mod tests {
                 "limit",
                 "offset",
                 "output_format",
+                "path",
                 "reset_password",
                 "title",
                 "url"
@@ -2004,7 +2022,7 @@ mod tests {
     #[test]
     fn pages_optional_arguments_take_null() {
         let explicit_null: PagesInput = serde_json::from_str(
-            r#"{"action":"list","limit":null,"url":null,"reset_password":null,"confirm_setup":null}"#,
+            r#"{"action":"list","limit":null,"url":null,"path":null,"reset_password":null,"confirm_setup":null}"#,
         )
         .expect("null optionals parse");
         assert_eq!(

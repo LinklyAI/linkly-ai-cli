@@ -444,7 +444,8 @@ block reports total, has_more and next_annotations_offset.")]
     /// Agents: what the user can choose is theirs to decide: the address, the
     /// title, the description, who can open a Page, a new password. Say what you
     /// would use and get their agreement before you run the command, unless they
-    /// already told you. Never pick an address for them
+    /// already told you. Never pick an address for them: an address scheme the
+    /// user gave for many Pages counts as their choice
     Pages {
         #[command(subcommand)]
         action: PagesAction,
@@ -561,13 +562,13 @@ too.")]
 pub enum PagesAction {
     /// Publish a file or text as a Page, or replace the content of the Page given in --url
     ///
-    /// A new Page's link ends in a slug made from the file name, or with --content
-    /// from the title, or else from the text's own heading or first line
-    /// (Q3 growth.html gives q3-growth; a taken one gets -2). No option sets it, and
-    /// it stays the same once the Page is published. Agents: before you save a new
-    /// Page, tell the user the link it would get, its title and who could open it,
-    /// and ask whether that is what they want. For another link, save the file under
-    /// another name, or pass another --title with --content
+    /// A new Page's link ends in the address given with --path, or else in one made
+    /// from the file name, or with --content from the title, or else from the text's
+    /// own heading or first line (Q3 growth.html gives q3-growth; a taken one gets
+    /// -2). It stays the same once the Page is published. Agents: before you save a
+    /// new Page, tell the user the link it would get, its title and who could open
+    /// it, and ask whether that is what they want; an address scheme the user gave
+    /// for many Pages counts as their agreement
     Save {
         /// The file to publish (Markdown, HTML, PDF, PNG, JPEG, GIF, WebP, SVG), uploaded right away; a relative path is taken from the current directory. Local images a Markdown or HTML file references go with it when they are in its folder or below
         #[arg(long, value_hint = clap::ValueHint::FilePath)]
@@ -596,6 +597,10 @@ pub enum PagesAction {
         /// Link of one of your Pages: replace its content. Your homepage's address (such as https://alicia.linklyai.page/) replaces the homepage with an .html file; the homepage is public. Agents: only a Page the user named, and the homepage only after they agreed
         #[arg(long, value_hint = clap::ValueHint::Url)]
         url: Option<String>,
+
+        /// The new Page's address, one to three levels such as docs/guide/install: lowercase letters, digits and single hyphens, up to 60 characters a level; a level above need not be a Page. A taken one is refused with a free suggestion, never changed. With --url, or a file that updates its Page, it must be that Page's address. Agents: only the user's choice
+        #[arg(long, value_hint = clap::ValueHint::Other)]
+        path: Option<String>,
 
         #[command(flatten)]
         conn: ConnectionArgs,
