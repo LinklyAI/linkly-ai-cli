@@ -55,6 +55,7 @@ pub struct PagesParams {
     pub access: Option<String>,
     pub reset_password: bool,
     pub url: Option<String>,
+    pub path: Option<String>,
     pub confirm_setup: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
@@ -77,6 +78,7 @@ impl PagesParams {
                 description,
                 access,
                 url,
+                path,
                 conn,
             } => (
                 PagesParams {
@@ -87,6 +89,7 @@ impl PagesParams {
                     description,
                     access,
                     url,
+                    path,
                     ..call("save")
                 },
                 conn,
@@ -287,6 +290,7 @@ fn arguments(params: &PagesParams, content: Option<String>, json: bool) -> serde
     set("access", params.access.clone().map(Into::into));
     set("reset_password", params.reset_password.then(|| true.into()));
     set("url", params.url.clone().map(Into::into));
+    set("path", params.path.clone().map(Into::into));
     set(
         "confirm_setup",
         params.confirm_setup.clone().map(Into::into),
@@ -486,8 +490,15 @@ fn access_kept_message(answer: &str) -> String {
 /// How to send the file or text (`what`) again after a failed upload: another
 /// save of the same Page, which starts a new upload. A new Page is named by its
 /// link, or the save would make a second one; `--access` goes, since the Page
-/// exists now.
+/// exists now. A new Page at a chosen address is sent by the same save, its
+/// address and access included: the address is checked again, so the file never
+/// lands on a Page another save published there meanwhile.
 fn retry_advice(params: &PagesParams, answer: &str, what: &str) -> String {
+    if params.path.is_some() && params.url.is_none() {
+        return format!(
+            "To send the {what} again, run the same save again: the address is checked again."
+        );
+    }
     let link = params.url.as_deref().or_else(|| new_page_link(answer));
     let how = match (link, params.url.is_some(), params.access.is_some()) {
         (Some(link), _, true) => {
@@ -1137,6 +1148,7 @@ mod tests {
             access: None,
             reset_password: false,
             url: None,
+            path: None,
             confirm_setup: None,
             limit: None,
             offset: None,
@@ -1187,6 +1199,17 @@ mod tests {
                 "markdown"
             ]),
             serde_json::json!({"action": "save", "content": "# Hi", "content_type": "markdown"})
+        );
+        assert_eq!(
+            call(&[
+                "pages",
+                "save",
+                "--file-path",
+                "/Users/me/demo.html",
+                "--path",
+                "docs/demo"
+            ]),
+            serde_json::json!({"action": "save", "file_path": "/Users/me/demo.html", "path": "docs/demo"})
         );
         assert_eq!(
             call(&["pages", "list", "--limit", "5"]),
@@ -1549,6 +1572,18 @@ Upload within 30 minutes, up to 8 MB (Pro: up to 100 MB):
         assert_eq!(
             retry_advice(&file_params(Some("public")), SAVE_ANSWER, "file"),
             "To send the file again, run the same save again with --url https://alicia.linklyai.page/q3-growth and without --access: it starts a new upload of the same Page."
+        );
+    }
+
+    #[test]
+    fn a_retry_of_a_new_page_at_a_chosen_address_is_the_same_save() {
+        // Its address is checked again, so it never lands on a Page another save
+        // published there meanwhile, as a save with --url and without --access would.
+        let mut at_path = file_params(Some("private"));
+        at_path.path = Some("docs/q3".into());
+        assert_eq!(
+            retry_advice(&at_path, SAVE_ANSWER, "file"),
+            "To send the file again, run the same save again: the address is checked again."
         );
     }
 
