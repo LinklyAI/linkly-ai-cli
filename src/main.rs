@@ -5,15 +5,12 @@ mod client;
 mod commands;
 mod connection;
 mod constants;
-mod device_id;
 mod doc_ids;
 mod guide;
 mod http;
 mod manifest;
 mod outcome;
 mod output;
-mod pages_gateway;
-mod pages_images;
 mod skills;
 #[cfg(test)]
 mod test_helpers;
@@ -27,6 +24,16 @@ use outcome::Outcome;
 
 #[tokio::main]
 async fn main() {
+    // `linkly pages …` moved to the Linkly Pages CLI. It is answered before
+    // clap parses anything, so every form of it gets the notice, and before
+    // the skills notice, which would land ahead of a `--json` envelope.
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(call) = commands::pages::moved_call(&raw) {
+        let _ = commands::pages::run(call.json);
+        let _ = std::io::stdout().flush();
+        std::process::exit(if call.exit_code { 2 } else { 1 });
+    }
+
     let cli = Cli::parse();
     let json_mode = cli.json;
     let exit_code_mode = cli.exit_code;
@@ -453,16 +460,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             .await
             .map(found)
         }
-        Command::Pages { action } => {
-            let (params, conn) = commands::pages::PagesParams::from_action(action);
-            // The flags and the file are checked before the key: a mistake is
-            // reported even when nobody is signed in.
-            let call = commands::pages::prepare(params, &conn, json_mode)?;
-            let gateway = pages_gateway::PagesGateway::from_credentials(conn.remote, client)?;
-            commands::pages::run(&gateway, call, json_mode)
-                .await
-                .map(found)
-        }
+        Command::Pages { .. } => commands::pages::run(json_mode).map(found),
     }
 }
 

@@ -35,4 +35,3 @@ pub mod search;
 pub mod self_update;
 pub mod skills;
 pub mod status;
-pub mod upload;
