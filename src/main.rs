@@ -5,15 +5,12 @@ mod client;
 mod commands;
 mod connection;
 mod constants;
-mod device_id;
 mod doc_ids;
 mod guide;
 mod http;
 mod manifest;
 mod outcome;
 mod output;
-mod pages_gateway;
-mod pages_images;
 mod skills;
 #[cfg(test)]
 mod test_helpers;
@@ -453,16 +450,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             .await
             .map(found)
         }
-        Command::Pages { action } => {
-            let (params, conn) = commands::pages::PagesParams::from_action(action);
-            // The flags and the file are checked before the key: a mistake is
-            // reported even when nobody is signed in.
-            let call = commands::pages::prepare(params, &conn, json_mode)?;
-            let gateway = pages_gateway::PagesGateway::from_credentials(conn.remote, client)?;
-            commands::pages::run(&gateway, call, json_mode)
-                .await
-                .map(found)
-        }
+        Command::Pages { args } => commands::pages::run(&args, json_mode).map(found),
     }
 }
 

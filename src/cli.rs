@@ -20,10 +20,10 @@ Connections (commands that read or write documents):
               --library local://<device>/all for everything on one. Ids that
               name their computer (local://<device>/42) work only with --remote
   `linkly doctor` checks all of them; notes always live on the Desktop machine.
-  `linkly pages` needs none of them: it goes to Linkly AI with the CLI's own sign-in.
+  Publishing Pages moved to the Linkly Pages CLI (`pages`): `linkly pages` says how.
 
 Environment:
-  LINKLY_API_KEY         key for --remote and `linkly pages`, ahead of the saved one
+  LINKLY_API_KEY         key for --remote, ahead of the saved one
   LINKLY_CONFIG_DIR      where credentials live (default ~/.linkly); one directory = one account
   LINKLY_NO_SKILLS_HINT  set to 1 to silence the agent-skill update notice
   LINKLY_WEB_URL         override https://linkly.ai for `auth login` (development only)
@@ -429,26 +429,15 @@ block reports total, has_more and next_annotations_offset.")]
         conn: ConnectionArgs,
     },
 
-    /// Linkly AI Pages: publish a file or text as a web page, and manage your Pages
+    /// Moved: Linkly AI Pages has its own CLI, `pages` (npm linkly-pages-cli)
     ///
-    /// Pages live at https://<username>.linklyai.page/<slug>. `linkly pages save
-    /// --file-path <file>` publishes the file, upload included, and prints the
-    /// links. New Pages are private: only you can open them. Public Pages can be
-    /// opened by anyone and may appear in search engines; password Pages need Pro,
-    /// and `linkly pages update --access password` prints the password.
-    ///
-    /// Uses the account signed in to the CLI (`linkly auth login`), and works with
-    /// the Desktop closed. With --remote, a file saved again is not matched to the
-    /// Page made from it: pass --url
-    ///
-    /// Agents: what the user can choose is theirs to decide: the address, the
-    /// title, the description, who can open a Page, a new password. Say what you
-    /// would use and get their agreement before you run the command, unless they
-    /// already told you. Never pick an address for them: an address scheme the
-    /// user gave for many Pages counts as their choice
+    /// Prints how to install and sign in to it, and the `pages` command that
+    /// replaces each `linkly pages` one.
+    #[command(disable_help_flag = true)]
     Pages {
-        #[command(subcommand)]
-        action: PagesAction,
+        /// Whatever followed `linkly pages`: the old command, answered the same way
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        args: Vec<String>,
     },
 
     /// Show Desktop status: version, indexed documents, index state (gateway and tunnel with --remote)
@@ -553,141 +542,6 @@ too.")]
     Skills {
         #[command(subcommand)]
         action: SkillsAction,
-    },
-}
-
-/// `linkly pages <action>`: the `pages` tool's actions. The flags are the
-/// tool's parameters.
-#[derive(Subcommand)]
-pub enum PagesAction {
-    /// Publish a file or text as a Page, or replace the content of the Page given in --url
-    ///
-    /// A new Page's link ends in the address given with --path, or else in one made
-    /// from the file name, or with --content from the title, or else from the text's
-    /// own heading or first line (Q3 growth.html gives q3-growth; a taken one gets
-    /// -2). It stays the same once the Page is published. Agents: before you save a
-    /// new Page, tell the user the link it would get, its title and who could open
-    /// it, and ask whether that is what they want; an address scheme the user gave
-    /// for many Pages counts as their agreement
-    Save {
-        /// The file to publish (Markdown, HTML, PDF, PNG, JPEG, GIF, WebP, SVG), uploaded right away; a relative path is taken from the current directory. Local images a Markdown or HTML file references go with it when they are in its folder or below
-        #[arg(long, value_hint = clap::ValueHint::FilePath)]
-        file_path: Option<String>,
-
-        /// The Markdown or HTML text itself instead of a file; '-' reads it from stdin. Needs --content-type. HTML over 16 MiB is uploaded as a .html file would be, its link made from --title or its own <title>; Markdown stops at 16 MiB
-        #[arg(long)]
-        content: Option<String>,
-
-        /// With --content: markdown or html
-        #[arg(long, value_hint = clap::ValueHint::Other)]
-        content_type: Option<String>,
-
-        /// The Page title (with --content, a new Page's link is made from it). Agents: the user's choice
-        #[arg(long, value_hint = clap::ValueHint::Other)]
-        title: Option<String>,
-
-        /// One sentence about the Page. Agents: show it to the user first
-        #[arg(long, value_hint = clap::ValueHint::Other)]
-        description: Option<String>,
-
-        /// Who can open a new Page: private (the default) or public. Not with --url: saving into an existing Page never changes it; use `linkly pages update`. Agents: public only after the user agreed
-        #[arg(long, value_hint = clap::ValueHint::Other)]
-        access: Option<String>,
-
-        /// Link of one of your Pages: replace its content. Your homepage's address (such as https://alicia.linklyai.page/) replaces the homepage with an .html file; the homepage is public. Agents: only a Page the user named, and the homepage only after they agreed
-        #[arg(long, value_hint = clap::ValueHint::Url)]
-        url: Option<String>,
-
-        /// The new Page's address, one to three levels such as docs/guide/install: lowercase letters, digits and single hyphens, up to 60 characters a level; a level above need not be a Page. A taken one is refused with a free suggestion, never changed. With --url, or a file that updates its Page, it must be that Page's address. Agents: only the user's choice
-        #[arg(long, value_hint = clap::ValueHint::Other)]
-        path: Option<String>,
-
-        #[command(flatten)]
-        conn: ConnectionArgs,
-    },
-
-    /// List your Pages: pending ones first, then the most recently published
-    List {
-        /// How many Pages to return (default 20, max 100)
-        #[arg(long)]
-        limit: Option<u32>,
-
-        /// How many Pages to skip
-        #[arg(long)]
-        offset: Option<u32>,
-
-        #[command(flatten)]
-        conn: ConnectionArgs,
-    },
-
-    /// Details, links and settings of one of your Pages (update prints the password)
-    Get {
-        /// Link of one of your Pages, or your homepage's address (such as https://alicia.linklyai.page/) for its settings
-        #[arg(long, value_hint = clap::ValueHint::Url)]
-        url: String,
-
-        #[command(flatten)]
-        conn: ConnectionArgs,
-    },
-
-    /// Change a Page's title, description, access or password, without uploading again
-    ///
-    /// The link stays the same. Agents: change only what the user asked for, and
-    /// confirm the new values with them first
-    Update {
-        /// Link of one of your Pages, or your homepage's address (such as https://alicia.linklyai.page/): --title and --description change its name and introduction
-        #[arg(long, value_hint = clap::ValueHint::Url)]
-        url: String,
-
-        /// The new title
-        #[arg(long, value_hint = clap::ValueHint::Other)]
-        title: Option<String>,
-
-        /// The new one-sentence description
-        #[arg(long, value_hint = clap::ValueHint::Other)]
-        description: Option<String>,
-
-        /// Who can open it: private, public, or password (Pro and above; prints the password, made if there is none). Agents: only after the user agreed
-        #[arg(long, value_hint = clap::ValueHint::Other)]
-        access: Option<String>,
-
-        /// Replace the password of a password Page and print the new one; the old one stops working. Agents: only when the user asks for it
-        #[arg(long)]
-        reset_password: bool,
-
-        #[command(flatten)]
-        conn: ConnectionArgs,
-    },
-
-    /// Set up Linkly AI Pages for your account, needed once before the first save
-    ///
-    /// Shows the author name, the address (it cannot be changed) and the terms,
-    /// and asks before it sets anything up. The address is the account's username;
-    /// no option picks another. For another address, or an account without a
-    /// username, finish setup at https://linkly.ai/dashboard/pages/setup.
-    /// Agents: show all of it to the user, ask whether they want this address,
-    /// and pass --confirm only after they agreed. Being asked to publish
-    /// something is not agreement to this
-    Setup {
-        /// The account's username, as setup showed it: set up without asking. Agents: only after the user agreed
-        #[arg(long, value_name = "USERNAME", value_hint = clap::ValueHint::Other)]
-        confirm: Option<String>,
-
-        #[command(flatten)]
-        conn: ConnectionArgs,
-    },
-
-    /// Delete one of your Pages; the link stops working within about a minute
-    ///
-    /// Its address is not used again. Agents: only a Page the user named, after
-    /// they agreed to delete it
-    Delete {
-        /// Link of one of your Pages, or your homepage's address (such as https://alicia.linklyai.page/) to bring the default homepage back
-        #[arg(long, value_hint = clap::ValueHint::Url)]
-        url: String,
-
-        #[command(flatten)]
-        conn: ConnectionArgs,
     },
 }
 
@@ -832,16 +686,6 @@ mod tests {
         assert!(parse(&["list", "--scope", "folder"]).is_ok());
         assert!(parse(&["list", "--scope", "some-future-scope"]).is_ok());
         assert!(parse(&["search", "q", "--scope", "some-future-scope"]).is_ok());
-    }
-
-    #[test]
-    fn pages_access_and_content_type_values_are_not_frozen_at_the_cli_layer() {
-        // Same reason as `scope`: the gateway leaves both value sets open in the
-        // pages schema so that new values need no new client, and answers an
-        // unknown one with the values it takes.
-        assert!(parse(&["pages", "save", "--file-path", "q3.md", "--access", "later"]).is_ok());
-        assert!(parse(&["pages", "update", "--url", "u", "--access", "later"]).is_ok());
-        assert!(parse(&["pages", "save", "--content", "x", "--content-type", "later"]).is_ok());
     }
 
     #[test]
@@ -1095,25 +939,27 @@ mod tests {
     }
 
     #[test]
-    fn pages_actions_are_subcommands() {
-        // `linkly pages <action>`: the tool's actions; a save uploads its file itself.
+    fn pages_takes_any_old_command_to_answer_it() {
+        // Every old `linkly pages` command still parses, so it gets the moved
+        // notice rather than clap's "unexpected argument".
         let page = "https://alicia.linklyai.page/q3-k2m4";
-        let address = "https://api.linkly.ai/v1/uploads/upl_x";
-        assert!(parse(&["pages", "save", "--file-path", "/Users/me/q3.html"]).is_ok());
-        assert!(parse(&["pages", "list", "--limit", "5"]).is_ok());
-        assert!(parse(&["pages", "get", "--url", page]).is_ok());
+        assert!(parse(&["pages"]).is_ok());
+        assert!(parse(&[
+            "pages",
+            "save",
+            "--file-path",
+            "/Users/me/q3.html",
+            "--url",
+            page
+        ])
+        .is_ok());
         assert!(parse(&["pages", "update", "--url", page, "--access", "public"]).is_ok());
-        // A password is set with update only, but which access values save takes
-        // is the gateway's to say, which it does with that reason (see
-        // `pages_access_and_content_type_values_are_not_frozen_at_the_cli_layer`).
-        assert!(parse(&["pages", "save", "--content", "x", "--access", "password"]).is_ok());
-        assert!(parse(&["pages", "delete", "--url", page]).is_ok());
-        assert!(parse(&["pages", "upload", address, "q3.html"]).is_err());
-        // get, update and delete name the Page; no --action, no top-level upload.
-        assert!(parse(&["pages", "get"]).is_err());
-        assert!(parse(&["pages", "update", "--access", "public"]).is_err());
-        assert!(parse(&["pages"]).is_err());
-        assert!(parse(&["pages", "--action", "list"]).is_err());
-        assert!(parse(&["upload", address, "q3.html"]).is_err());
+        assert!(parse(&["pages", "--help"]).is_ok());
+        assert!(parse(&[
+            "upload",
+            "https://api.linkly.ai/v1/uploads/upl_x",
+            "q3.html"
+        ])
+        .is_err());
     }
 }

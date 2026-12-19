@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use anyhow::{bail, Result};
 use rmcp::ServiceExt;
 
@@ -7,13 +5,11 @@ use crate::bridge::handler::StdioBridgeHandler;
 use crate::bridge::upstream::{Session, Upstream};
 use crate::client::McpClient;
 use crate::connection;
-use crate::pages_gateway::PagesGateway;
 
 /// Run the MCP stdio bridge.
 ///
 /// This creates a stdio MCP server that Claude Desktop (or any MCP client)
-/// can connect to. All tool calls are transparently forwarded upstream, except
-/// `pages`, which goes to Linkly AI Pages' own server in either mode.
+/// can connect to. All tool calls are transparently forwarded upstream.
 ///
 /// The upstream decides what the client can reach, and the two modes are not
 /// interchangeable:
@@ -32,19 +28,14 @@ pub async fn run(endpoint: Option<&str>, remote: bool, client: Option<&str>) -> 
         bail!("{}", lan_bridge_unsupported(endpoint));
     }
     let client = client.map(str::to_string);
-    let pages = offered_pages(
-        PagesGateway::from_credentials(remote, client.as_deref()),
-        PAGES_PROBE_TIMEOUT,
-    );
     let connect = move || open_session(remote, client.clone());
 
     // The upstream is connected on the first call of one of its tools: a Desktop
     // that is down or stuck must not keep the client from the tool list.
     let upstream = Upstream::new(remote, Box::new(move || Box::pin(connect())));
-    let pages = pages.await;
 
     // Create the bridge handler and serve over stdio
-    let handler = StdioBridgeHandler::with_pages(upstream, pages);
+    let handler = StdioBridgeHandler::new(upstream);
     let stdio = (tokio::io::stdin(), tokio::io::stdout());
     let service = handler.serve(stdio).await?;
 
@@ -77,29 +68,6 @@ async fn open_session(remote: bool, client: Option<String>) -> Result<Session> {
     Ok(Session { client, conn })
 }
 
-/// How long the bridge waits, before it starts, to learn whether the account
-/// has `pages`: the client that started the bridge is waiting too.
-const PAGES_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The gateway to offer `pages` through: only when it lists the tool for the
-/// account. Without a key, or when it cannot be asked, the bridge serves its
-/// other tools and says on stderr what is missing. Read once: another account
-/// signed in later takes a restart of the bridge.
-async fn offered_pages(gateway: Result<PagesGateway>, timeout: Duration) -> Option<PagesGateway> {
-    let listed = match &gateway {
-        Ok(gateway) => gateway.lists_pages(timeout).await,
-        Err(_) => Ok(true),
-    };
-    match (gateway, listed) {
-        (Ok(gateway), Ok(true)) => Some(gateway),
-        (Ok(_), Ok(false)) => None,
-        (Err(err), _) | (Ok(_), Err(err)) => {
-            eprintln!("linkly mcp: pages is not offered. {err:#} Then restart the bridge.");
-            None
-        }
-    }
-}
-
 /// Why `linkly mcp --endpoint` fails, and what to do instead.
 fn lan_bridge_unsupported(endpoint: &str) -> String {
     let base = connection::normalize_endpoint(endpoint);
@@ -130,40 +98,5 @@ mod tests {
         assert!(msg.contains("not supported"), "{msg}");
         assert!(msg.contains("http://10.255.255.1:60606/mcp"), "{msg}");
         assert!(msg.contains("linkly mcp --remote"), "{msg}");
-    }
-
-    #[tokio::test]
-    async fn pages_is_offered_only_when_the_gateway_lists_it() {
-        use crate::pages_gateway::tests::fake_gateway;
-        let list = |names: serde_json::Value| {
-            (
-                "200 OK",
-                serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": names}}),
-            )
-        };
-        let (url, _) = fake_gateway(vec![
-            list(serde_json::json!([{"name": "pages"}])),
-            list(serde_json::json!([{"name": "search"}])),
-            ("401 Unauthorized", serde_json::json!({})),
-        ])
-        .await;
-        let timeout = Duration::from_secs(5);
-        let mut offered = Vec::new();
-        for _ in 0..3 {
-            let gateway = PagesGateway::at(url.clone(), false, None);
-            offered.push(offered_pages(Ok(gateway), timeout).await.is_some());
-        }
-        assert_eq!(offered, [true, false, false]);
-        assert!(offered_pages(Err(anyhow::anyhow!("no key")), timeout)
-            .await
-            .is_none());
-
-        // A gateway that never answers does not keep the bridge from starting.
-        let silent = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
-        let url = format!("http://{}/mcp", silent.local_addr().expect("address"));
-        let gateway = PagesGateway::at(url, false, None);
-        assert!(offered_pages(Ok(gateway), Duration::from_millis(200))
-            .await
-            .is_none());
     }
 }
