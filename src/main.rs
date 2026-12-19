@@ -24,6 +24,16 @@ use outcome::Outcome;
 
 #[tokio::main]
 async fn main() {
+    // `linkly pages …` moved to the Linkly Pages CLI. It is answered before
+    // clap parses anything, so every form of it gets the notice, and before
+    // the skills notice, which would land ahead of a `--json` envelope.
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(call) = commands::pages::moved_call(&raw) {
+        let _ = commands::pages::run(call.json);
+        let _ = std::io::stdout().flush();
+        std::process::exit(if call.exit_code { 2 } else { 1 });
+    }
+
     let cli = Cli::parse();
     let json_mode = cli.json;
     let exit_code_mode = cli.exit_code;
@@ -450,7 +460,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             .await
             .map(found)
         }
-        Command::Pages { args } => commands::pages::run(&args, json_mode).map(found),
+        Command::Pages { .. } => commands::pages::run(json_mode).map(found),
     }
 }
 
