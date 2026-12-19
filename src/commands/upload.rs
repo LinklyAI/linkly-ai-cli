@@ -18,8 +18,12 @@ use std::time::{Duration, SystemTime};
 
 use crate::{http, output};
 
-/// Every upload address starts with this.
-const UPLOAD_PREFIX: &str = "https://api.linkly.ai/v1/uploads/";
+/// Every upload address starts with one of these: Linkly AI Pages' own
+/// address, which the Pages server gives, or the one older answers gave.
+const UPLOAD_PREFIXES: [&str; 2] = [
+    "https://api.pages.linkly.ai/v1/uploads/",
+    "https://api.linkly.ai/v1/uploads/",
+];
 
 /// The whole upload, however slow the line: an upload address is good for 30 minutes.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -29,10 +33,13 @@ const CANCEL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Reading the upload's own description is a small request too.
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Whether `address` is a Linkly AI upload address: the prefix, then the
+/// Whether `address` is a Linkly AI upload address: a prefix, then the
 /// token (`upl_` + base64url), nothing else.
 pub(crate) fn is_upload_address(address: &str) -> bool {
-    let Some(token) = address.strip_prefix(UPLOAD_PREFIX) else {
+    let Some(token) = UPLOAD_PREFIXES
+        .iter()
+        .find_map(|prefix| address.strip_prefix(prefix))
+    else {
         return false;
     };
     token.starts_with("upl_")
@@ -362,6 +369,23 @@ mod tests {
     fn takes_a_linkly_upload_address() {
         assert!(is_upload_address(
             "https://api.linkly.ai/v1/uploads/upl_q7Vn3kPx9-2bZ0aLmR4tY8wE1sD6fG5hJ3kL9pO0iU2"
+        ));
+    }
+
+    #[test]
+    fn takes_a_linkly_pages_upload_address() {
+        assert!(is_upload_address(
+            "https://api.pages.linkly.ai/v1/uploads/upl_q7Vn3kPx9-2bZ0aLmR4tY8wE1sD6fG5hJ3kL9pO0iU2"
+        ));
+    }
+
+    #[test]
+    fn refuses_another_linkly_host() {
+        assert!(!is_upload_address(
+            "https://pages.linkly.ai/v1/uploads/upl_abc"
+        ));
+        assert!(!is_upload_address(
+            "https://mcp.pages.linkly.ai/v1/uploads/upl_abc"
         ));
     }
 

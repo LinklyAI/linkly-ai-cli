@@ -13,7 +13,7 @@ use crate::pages_gateway::PagesGateway;
 ///
 /// This creates a stdio MCP server that Claude Desktop (or any MCP client)
 /// can connect to. All tool calls are transparently forwarded upstream, except
-/// `pages`, which goes to the cloud gateway in either mode.
+/// `pages`, which goes to Linkly AI Pages' own server in either mode.
 ///
 /// The upstream decides what the client can reach, and the two modes are not
 /// interchangeable:

@@ -1,6 +1,6 @@
 //! `linkly pages save|list|get|update|delete|setup` — the `pages` tool: publish a
 //! file or text as a Linkly AI Page, and get, update, list or delete your Pages.
-//! Calls go to the gateway with the CLI's own key (pages_gateway.rs).
+//! Calls go to Linkly AI Pages' own server with the CLI's own key (pages_gateway.rs).
 //!
 //! The rules live in the gateway; these commands pass the arguments on and
 //! print the answer as it comes. Two things are done here: flag combinations

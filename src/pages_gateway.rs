@@ -1,7 +1,10 @@
-//! Linkly AI Pages on the cloud gateway, with the CLI's own API key.
+//! Linkly AI Pages on its own server, with the CLI's own API key.
 //!
-//! `pages` runs in the gateway alone, so a call is one authenticated JSON-RPC
-//! POST: no session, no health check, and no Desktop.
+//! `pages` runs there alone, so a call is one authenticated JSON-RPC POST: no
+//! session, no health check, and no Desktop. It goes to the Pages server
+//! directly rather than through the remote gateway (mcp.linkly.ai), which
+//! only forwards it there. The server tells this CLI by its User-Agent
+//! (`http::USER_AGENT`) and answers it as the gateway did.
 
 use std::time::Duration;
 
@@ -9,7 +12,10 @@ use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
 use crate::client::{ToolError, ToolFailure};
-use crate::connection::{remote_api_key, sanitize_client_name, CLIENT_HEADER, REMOTE_MCP_URL};
+use crate::connection::{remote_api_key, sanitize_client_name, CLIENT_HEADER};
+
+/// Linkly AI Pages' own MCP server. It takes the same API key as the gateway.
+const PAGES_MCP_URL: &str = "https://mcp.pages.linkly.ai/mcp";
 
 /// A save with text checks and stores it before it answers.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -38,7 +44,7 @@ impl PagesGateway {
             bail!("{NO_KEY}");
         };
         Ok(Self {
-            url: REMOTE_MCP_URL.to_string(),
+            url: PAGES_MCP_URL.to_string(),
             api_key,
             client: client.and_then(sanitize_client_name),
             remote,
@@ -248,6 +254,8 @@ pub(crate) mod tests {
         assert!(head.contains("authorization: bearer lkai_"), "{head}");
         assert!(head.contains("x-linkly-client: claude-code"), "{head}");
         assert!(head.contains("x-linkly-connection: local"), "{head}");
+        // The Pages server tells this CLI by it and answers it as the gateway did.
+        assert!(head.contains("user-agent: linkly-cli/"), "{head}");
         assert!(!head.contains("device-id"), "{head}");
         assert_eq!(body["method"], "tools/call");
         assert_eq!(
