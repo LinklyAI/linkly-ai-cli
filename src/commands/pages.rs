@@ -37,6 +37,10 @@ For your homepage (https://<address>.linklyai.page/):
   linkly pages get --url <homepage>                      ->  pages site get
 With several sites, add --site <address> to the site commands.
 
+To update a Page published with `linkly pages` or the desktop app, pass its
+link: pages page save <file> --url <page>. Saving the same file again finds
+only Pages the new CLI published.
+
 Run `pages help` for everything else. Docs: https://pages.linkly.ai";
 
 /// An old `linkly pages` command, with the global flags that shape its answer.
@@ -200,5 +204,7 @@ mod tests {
         }
         assert!(MOVED.contains("pages site update --home <file>"));
         assert!(MOVED.contains("--type <t>"));
+        // The new CLI does not find Pages the old one made from the same file.
+        assert!(MOVED.contains("pages page save <file> --url <page>"));
     }
 }
